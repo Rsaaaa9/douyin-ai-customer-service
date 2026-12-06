@@ -19,3 +19,6 @@ desktop.ini
 
 # Scratch
 _shots/
+
+# Local screenshot harness
+web/_mobile_test.html
