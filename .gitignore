@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Local runtime / logs
+logs/labels.json
+启动日志.txt
+诊断结果.txt
+
+# Local agent settings (do not publish permissions)
+.claude/settings.local.json
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Scratch
+_shots/

@@ -1,0 +1,118 @@
+# 交接说明：青禾智服 · AI 客服工作台
+
+> 给接手的人（或 Claude Code）看的一页纸。读完这页，再读 `README.md` 和代码。
+
+## 一句话
+
+一个**零依赖、可离线、可直接演示**的抖音电商客服 AI 作品集：分流 → 意图 → 知识 → 多轮槽位 → 售后规则 → 转人工 → 日志归因 → 评估 → 周报，全部串在一个 iOS 风格的单页工作台里。
+
+## 位置与运行
+
+```
+C:\Users\天才少年\Documents\deepseek-harness\default-workspace\douyin\bot
+```
+
+```bash
+python bot.py --eval                 # 64 条评估用例（当前 64/64）
+python bot.py --ask "什么时候发货"     # 单问，打印思考过程
+python bot.py --chat                 # 交互
+python web.py                        # 网页 http://127.0.0.1:8765
+```
+
+Windows 也可双击 `启动网页版.bat` / `跑评估.bat` / `诊断.bat`。
+
+Python：优先用随附解释器
+`%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`（3.12）。
+
+## 目录
+
+```
+bot/
+├── bot.py              引擎：分流、意图、知识、槽位、售后、转人工、评估
+├── store.py            日志落库、自动初判、人工标注、统计、演示数据合并
+├── web.py              标准库 HTTP 服务 + JSON API
+├── web/                前端：index.html / app.css / app.js
+├── data/
+│   ├── policy.json     分流规则（有序）+ 转人工关键词 + 应急布防
+│   ├── faq.json        18 条 FAQ（标准问/相似问/多答案/时效）
+│   ├── products.json   3 个 SKU 属性
+│   ├── orders.json     4 个演示订单
+│   ├── after_sales.json 售后流程节点
+│   ├── cases.json      64 条评估用例（含 category）
+│   └── demo_turns.json 91 条只读演示日志
+├── logs/
+│   ├── turns.jsonl     真实对话 + 评估日志（append-only）
+│   └── labels.json     人工标注（首次标注生成）
+├── .claude/skills/     apple-design / mobile-native
+└── *.bat               双击启动 / 跑评估 / 诊断
+```
+
+## 当前状态（已验证）
+
+- `bot.py --eval`：**64/64 通过**（local 引擎）；`--engine llm` 无 Key 时降级，仍 64/64。
+- 五个页面均返回 200；`/#logs`、`/#eval`、`/#report`、`/#kb` 可直接深链。
+- 对话支持：订单号槽位、签收天数槽位、多意图、订单卡片、售后卡片、转人工上下文卡片、思考过程底页。
+- 日志页支持：路由/归因/待标注筛选、搜索、期望 vs 实际、人工标注。
+- 评估页支持：分类通过率、失败清单、一键重跑；失败会自动进入日志「待标注」。
+- 周报页：接待占比、转人工率、有效会话率、满意度、7 日趋势、五类归因、转人工原因、评估分类通过率、周报四段。
+- 演示数据：91 条只读日志；真实日志从空开始，可现场演示一条条累积。
+- 转人工后会清空订单派生状态（订单号/状态/金额/签收天数），避免下一轮无关话题继续命中 R1；寒暄与道谢礼貌收尾，不占用人工。
+
+## 关键设计（改动前先理解）
+
+1. **分流是有序规则，从上到下命中即止**：R1 售后中 → R2 48h 重复进线 → R3 夜间 → R4 高客单 → R5 兜底。改顺序会改变行为，必须重跑评估。
+2. **政策类答案不让生成**：FAQ 固定答案 + `valid_to` 时效；过期自动改口"活动已结束"。
+3. **售后是规则引擎**：定制商品直接拒；签收 ≤7 天可退；>7 天转人工；缺签收天数时追问（槽位 `days`）。
+4. **订单号槽位**：物流/退款进度类问题缺订单号时先追问；用户说"算了/不用了"则结束追问，给自助指引；连续两次查不到也给自助指引，避免死循环。槽位等待期间，用户说"人工/投诉/12315"会立即终止追问并转人工，不会继续索要订单号。
+5. **订单上下文**：对话里直接输入订单号时订单数据优先；场景面板已显式给状态/金额/天数时只补空缺，不覆盖手填值。转人工后清空订单派生状态，后续无关话题不再被 R1 劫持。
+6. **兜底**：含投诉/12315/曝光/差评/假货/赔偿/起诉/举报/工商/律师 → 转人工；"主播 + 说/送/承诺/答应/保证/赠"按口播承诺转；用户说"转人工/真人"直接转；"说了半天/没解决"按多轮未解决转。单纯提到"主播推荐"不自动触发。
+7. **转人工带上下文**：原因、咨询内容、订单、商品、签收天数、48h 标签一起呈现。
+8. **归因两道**：程序只自动判"知识过期 / 兜底未识别 / 该转未转 / 正常"，其余"待标注"，人工标注覆盖自动判断。
+9. **评估也落库**：失败用例自动进"待标注"，带 expected 与 actual。
+
+## 数据格式
+
+- `policy.json`：`routing[] = {id, desc, when:{order_status_in|repeated_48h|night|amount_gt|product_type_in}, action, why}` + `handoff_keywords[]` + `keyword_groups[]`
+- `faq.json`：`{id, category, standard, similar[], answer, answers[]?, valid_to?}`
+- `products.json`：`{sku, name, type, price, attrs{}, highlights[], accent[], initial}`
+- `orders.json`：`{order_no, sku, item, amount, status, signed_days, logistics[], eta, refund}`
+- `cases.json`：`{id, category, text|turns[], ctx{}, expect:{route, contains?, contains_all?, ask?}}`
+
+## 前端 API
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/api/knowledge` | FAQ / 商品 / 分流 / 订单 / 售后流程 |
+| GET | `/api/report` | 周报统计 |
+| GET | `/api/logs?limit=250` | 日志（含演示数据） |
+| GET | `/api/eval` | 最近一次评估结果 |
+| POST | `/api/chat` | `{session_id, text, ctx}` |
+| POST | `/api/session/ctx` | 更新场景 |
+| POST | `/api/session/reset` | 新会话 |
+| POST | `/api/label` | `{id, category, note}` |
+| POST | `/api/eval` | 重跑评估并落库 |
+
+## 已知限制（别在汇报里夸大）
+
+- 意图是字面二元组匹配，同义改写会漏；`--engine llm` 是可选增强，需要自备 Key。
+- 订单/物流/售后都是演示数据，没有真实渠道接入。
+- 满意度是按归因比例估算的演示口径。
+- 64 条用例是自写的，不是线上 badcase。
+- 网页版默认本地引擎，不依赖网络。
+
+## 下一步（按优先级）
+
+| 编号 | 任务 | 验收 |
+|---|---|---|
+| N1 | 意图从字面匹配升级为 embedding / LLM 分类，保留本地降级 | 同义改写用例通过率提升，评估不下降 |
+| N2 | 售后方案继续扩流程（换货、少发、仅退款） | 每条流程含时效、幂等、失败路径 |
+| N3 | 把线上 badcase 分层抽样进来，补成评估用例 | 用例库持续增长，分类通过率可追踪 |
+| N4 | 接入真实渠道（抖店/飞鸽）做灰度 | 转人工率、有效会话率可观测 |
+
+## 不要做的事
+
+- **不要引入第三方依赖**（禁止 flask/fastapi/streamlit/pydantic 等），只用标准库。
+- **不要把日志改成覆盖写**：`turns.jsonl` 必须 append-only。
+- **不要删除或跳过评估用例**来"让测试变绿"。
+- **不要重写整个前端**：小步改，改完跑 `--eval` 并看五个页面。
+- 不要依赖 bash 语法（Windows 环境）。

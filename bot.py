@@ -1,0 +1,798 @@
+"""
+抖音电商客服 AI · 演示版引擎
+
+链路：分流 → 意图 → 知识 → 多轮槽位 → 售后规则 → 转人工 → 评估
+零第三方依赖，只用 Python 标准库。
+
+用法：
+  python bot.py --eval
+  python bot.py --ask "什么时候发货"
+  python bot.py --chat
+  python bot.py --ask "我的快递到哪了" --engine llm
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.request
+from datetime import datetime
+
+import store
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load(name: str):
+    with open(os.path.join(BASE, "data", name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+FAQ = load("faq.json")
+PRODUCTS = load("products.json")
+POLICY = load("policy.json")
+ORDERS = load("orders.json")
+AFTER_SALES = load("after_sales.json")
+
+PRODUCT_BY_SKU = {p["sku"]: p for p in PRODUCTS}
+ORDER_BY_NO = {o["order_no"].upper(): o for o in ORDERS}
+HANDOFF_KEYWORDS = POLICY.get("handoff_keywords", [])
+CATEGORY_ORDER = ["正常", "边界", "对抗", "多轮", "知识"]
+
+
+# ============================================================================
+# 文本相似度
+# ============================================================================
+
+def bigrams(text: str) -> set[str]:
+    text = "".join(ch for ch in text.lower() if ch.isalnum() or "一" <= ch <= "鿿")
+    if len(text) < 2:
+        return {text} if text else set()
+    return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+def similarity(query: str, doc: str) -> float:
+    q, d = bigrams(query), bigrams(doc)
+    return len(q & d) / len(q) if q else 0.0
+
+
+def pick_answer(faq: dict, text: str) -> str:
+    """多答案：信息完全一致，只换措辞；用文本指纹做稳定选择。"""
+    answers = faq.get("answers") or [faq["answer"]]
+    if len(answers) == 1:
+        return answers[0]
+    idx = sum(ord(ch) for ch in text) % len(answers)
+    return answers[idx]
+
+
+# ============================================================================
+# 意图引擎：本地 / 大模型（可插拔）
+# ============================================================================
+
+class LocalEngine:
+    name = "local"
+
+    def classify(self, text: str, trace: list[str] | None = None) -> dict | None:
+        best, best_score = None, 0.0
+        for faq in FAQ:
+            score = max(similarity(text, c) for c in [faq["standard"]] + faq.get("similar", []))
+            if score > best_score:
+                best, best_score = faq, score
+        if best and best_score >= 0.5:
+            if trace is not None:
+                trace.append(f"意图(local) → {best['id']}「{best['standard']}」（相似度 {best_score:.2f}）")
+            return best
+        if trace is not None:
+            trace.append(f"意图(local) → 未命中（最高 {best_score:.2f}）")
+        return None
+
+
+class LLMEngine:
+    """调用 OpenAI 兼容的 /chat/completions。失败自动降级到本地匹配。"""
+    name = "llm"
+
+    def __init__(self):
+        self.base = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/chat/completions")
+        self.key = os.environ.get("LLM_API_KEY", "")
+        self.model = os.environ.get("LLM_MODEL", "deepseek-chat")
+        self.fallback = LocalEngine()
+
+    def classify(self, text: str, trace: list[str] | None = None) -> dict | None:
+        if not self.key:
+            if trace is not None:
+                trace.append("意图(llm) → 未设置 LLM_API_KEY，降级为本地匹配")
+            return self.fallback.classify(text, trace)
+        catalog = [{"id": f["id"], "standard": f["standard"]} for f in FAQ]
+        prompt = (
+            "你是电商客服意图分类器。从候选 FAQ 中选最匹配的一条，只输出 JSON："
+            '{"id": "Fxx"}；都不匹配输出 {"id": null}。\n'
+            f"候选：{json.dumps(catalog, ensure_ascii=False)}\n用户：{text}"
+        )
+        body = json.dumps({"model": self.model, "temperature": 0,
+                           "messages": [{"role": "user", "content": prompt}]}).encode()
+        req = urllib.request.Request(self.base, data=body, headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {self.key}"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode())
+            content = data["choices"][0]["message"]["content"]
+            fid = json.loads(re.search(r"\{.*\}", content, re.S).group(0)).get("id")
+            faq = next((f for f in FAQ if f["id"] == fid), None)
+            if trace is not None:
+                trace.append(f"意图(llm) → {fid or '无匹配'}")
+            return faq
+        except Exception as exc:
+            if trace is not None:
+                trace.append(f"意图(llm) → 调用失败（{type(exc).__name__}），降级本地")
+            return self.fallback.classify(text, trace)
+
+
+def make_engine(name: str):
+    return LLMEngine() if name == "llm" else LocalEngine()
+
+
+# ============================================================================
+# 分流
+# ============================================================================
+
+def hit_condition(cond: dict, ctx: dict) -> bool:
+    if "order_status_in" in cond and ctx.get("order_status") not in cond["order_status_in"]:
+        return False
+    if cond.get("repeated_48h") and not ctx.get("repeated_48h"):
+        return False
+    if cond.get("night"):
+        h = ctx.get("hour", datetime.now().hour)
+        if not (h >= 23 or h < 8):
+            return False
+    if "amount_gt" in cond and not (ctx.get("amount", 0) > cond["amount_gt"]):
+        return False
+    if "product_type_in" in cond and ctx.get("product_type") not in cond["product_type_in"]:
+        return False
+    return True
+
+
+def route(ctx: dict, trace: list[str], steps: list[dict]):
+    for rule in POLICY["routing"]:
+        if hit_condition(rule["when"], ctx):
+            trace.append(f"分流 → {rule['id']}「{rule['desc']}」→ {rule['action']}")
+            steps.append({"kind": "route", "title": f"{rule['id']} · {rule['desc']}",
+                          "detail": f"命中 {rule['action']} · {rule['why']}"})
+            return rule["action"], rule
+    return "bot", {"id": "R_none", "desc": "无规则命中", "why": "按机器人兜底"}
+
+
+# ============================================================================
+# 知识
+# ============================================================================
+
+def is_expired(faq: dict, now: datetime) -> bool:
+    return bool(faq.get("valid_to")) and now > datetime.fromisoformat(faq["valid_to"])
+
+
+ATTR_ALIAS = {"多重": "重量", "重量": "重量", "多少克": "重量", "多少斤": "重量",
+              "多大容量": "容量", "容量": "容量", "多少毫升": "容量"}
+
+
+def match_attr(text: str, ctx: dict, trace: list[str], steps: list[dict]) -> str | None:
+    product = PRODUCT_BY_SKU.get(ctx.get("sku"))
+    if product is None:
+        return None
+    for word, key in ATTR_ALIAS.items():
+        if word in text and key in product["attrs"]:
+            value = product["attrs"][key]
+            trace.append(f"知识 → 商品属性「{key} = {value}」（别名 {word}）")
+            steps.append({"kind": "knowledge", "title": f"商品属性 · {key}",
+                          "detail": f"{value}（{product['name']}）"})
+            return value
+    for key, value in product["attrs"].items():
+        if key in text or any(key[i:i + 2] in text for i in range(len(key) - 1)):
+            trace.append(f"知识 → 商品属性「{key} = {value}」")
+            steps.append({"kind": "knowledge", "title": f"商品属性 · {key}",
+                          "detail": f"{value}（{product['name']}）"})
+            return value
+    for key, value in product["attrs"].items():
+        # 值命中：用户直接问属性值（"有粉色吗""是 316 吗"）
+        # 单字符 token（如 "3 岁以上" 的 "3"、"6 小时" 的 "6"）不参与匹配，避免误答
+        if any(len(chunk) >= 2 and chunk in text for chunk in re.split(r"[、，,/\s]+", str(value))):
+            trace.append(f"知识 → 商品属性值「{value}」← {key}")
+            steps.append({"kind": "knowledge", "title": f"商品属性 · {key}",
+                          "detail": f"{value}（{product['name']}）"})
+            return value
+    return None
+
+
+def parse_days(text: str) -> int | None:
+    if m := re.search(r"(\d+)\s*天", text):
+        return int(m.group(1))
+    if "今天" in text or "刚刚" in text:
+        return 0
+    if "昨天" in text:
+        return 1
+    if "前天" in text:
+        return 2
+    return None
+
+
+def parse_order_no(text: str) -> str | None:
+    m = re.search(r"(?i)(dy\d{8,}|\d{10,})", text)
+    return m.group(1).upper() if m else None
+
+
+def find_order(order_no: str | None) -> dict | None:
+    if not order_no:
+        return None
+    return ORDER_BY_NO.get(order_no.upper())
+
+
+def hydrate_order(ctx: dict, order: dict, only_missing: bool = False) -> None:
+    """把订单上下文带入会话。
+
+    only_missing=True 用于"场景面板已显式给了字段"的情况：
+    只补空缺，不覆盖用户手填的状态/金额/签收天数。
+    用户在对话里直接输入订单号时用强制模式，订单数据优先。
+    """
+    updates = {
+        "order_no": order["order_no"],
+        "order_status": order["status"],
+        "amount": order["amount"],
+        "sku": order["sku"],
+    }
+    product = PRODUCT_BY_SKU.get(order["sku"])
+    if product:
+        updates["product_type"] = product["type"]
+    if order.get("signed_days") is not None:
+        updates["days_since_sign"] = order["signed_days"]
+    for key, value in updates.items():
+        if not only_missing or key not in ctx or ctx.get(key) in (None, ""):
+            ctx[key] = value
+
+
+def aftersale(text: str, ctx: dict, trace: list[str], steps: list[dict]) -> str | None:
+    # "退款到哪了/退款多久"属于 FAQ 或订单查询，不触发退货流程
+    if any(w in text for w in ("退款到哪", "退款多久", "退款进度", "退款什么时候", "钱什么时候退")):
+        return None
+    # 仅退款不是"退货"：不要因为"要退"两个字就追问签收天数
+    if "退款" in text and not any(w in text for w in ("退货", "退换", "退货退款", "退款退货")):
+        return None
+    if not any(w in text for w in ("退货", "退换", "想退", "要退", "能退", "可以退", "换货", "退掉")):
+        return None
+    if "定制" in text and ctx.get("product_type") != "custom":
+        ctx["product_type"] = "custom"
+
+    days = ctx.get("days_since_sign")
+    if days is None:
+        if ctx.get("product_type") == "custom":
+            trace.append("售后规则 → 定制商品 → 不支持无理由")
+            steps.append({"kind": "rule", "title": "售后规则 · 定制商品",
+                          "detail": "特殊品类不适用 7 天无理由，先说明再结束"})
+            return "定制商品不支持 7 天无理由退货，如为质量问题请提供照片，我们会为您核实处理。"
+        steps.append({"kind": "slot", "title": "缺少槽位 · 签收天数",
+                      "detail": "退货时效依赖签收时间，先追问一次"})
+        return "__ASK_DAYS__"
+    if ctx.get("product_type") == "custom":
+        trace.append(f"售后规则 → 定制 + 签收 {days} 天 → 不支持")
+        steps.append({"kind": "rule", "title": "售后规则 · 定制商品",
+                      "detail": f"签收 {days} 天，仍不支持无理由退货"})
+        return "定制商品不支持 7 天无理由退货，如为质量问题请提供照片，我们会为您核实处理。"
+    if days <= 7:
+        trace.append(f"售后规则 → 签收 {days} 天 ≤ 7 → 支持")
+        steps.append({"kind": "rule", "title": "售后规则 · 7 天无理由",
+                      "detail": f"签收 {days} 天，在时效内 → 发送退货卡片（只发起，不直接退款）"})
+        return "支持 7 天无理由退货：请在订单页点击「申请退货」，商品需不影响二次销售、吊牌完整；运费险已赠送。"
+    trace.append(f"售后规则 → 签收 {days} 天 > 7 → 超期转人工")
+    steps.append({"kind": "rule", "title": "售后规则 · 已超期",
+                  "detail": f"签收 {days} 天 > 7 天，需人工核实，交给人工处理"})
+    return "__HANDOFF__"
+
+
+def order_answer(order: dict, text: str, trace: list[str], steps: list[dict]) -> tuple[str, dict]:
+    no = order["order_no"]
+    if any(w in text for w in ("退款", "退到", "退钱")):
+        refund = order.get("refund")
+        if refund:
+            answer = (f"已查到订单 {no} 的退款进度：{refund['stage']}，"
+                      f"提交时间 {refund['submitted_at']}，预计 {refund['eta']} 原路退回。")
+            trace.append(f"订单 → {no} 退款状态「{refund['stage']}」")
+            steps.append({"kind": "knowledge", "title": f"订单 · {no}",
+                          "detail": f"退款{refund['stage']}，预计 {refund['eta']} 到账"})
+        else:
+            answer = f"订单 {no} 当前没有进行中的退款申请。如需申请，请在订单页点击「申请退款」。"
+            steps.append({"kind": "knowledge", "title": f"订单 · {no}",
+                          "detail": "没有进行中的退款申请"})
+        return answer, {"type": "order", "order": order}
+
+    latest = order["logistics"][0] if order.get("logistics") else None
+    if latest:
+        answer = (f"已为您查到订单 {no}：当前【{order['status']}】。"
+                  f"最新物流：{latest['text']}（{latest['time']}）。{order.get('eta', '')}")
+        steps.append({"kind": "knowledge", "title": f"订单 · {no}",
+                      "detail": f"{order['status']} · {latest['text']}"})
+    else:
+        answer = f"已为您查到订单 {no}：当前【{order['status']}】。{order.get('eta', '')}"
+        steps.append({"kind": "knowledge", "title": f"订单 · {no}",
+                      "detail": order["status"]})
+    trace.append(f"订单 → {no}「{order['status']}」")
+    return answer, {"type": "order", "order": order}
+
+
+def handoff_reason(text: str, trace: list[str], steps: list[dict]) -> str | None:
+    for word in ("转人工", "人工客服", "真人客服", "找人工", "要人工", "接人工"):
+        if word in text:
+            trace.append(f"兜底 → 用户明确要求「{word}」")
+            steps.append({"kind": "handoff", "title": "用户要求人工", "detail": f"触发词「{word}」"})
+            return f"用户明确要求人工（{word}）"
+    for kw in HANDOFF_KEYWORDS:
+        if kw in text:
+            trace.append(f"兜底 → 转人工关键词「{kw}」")
+            steps.append({"kind": "handoff", "title": "风险词触发",
+                          "detail": f"检测到「{kw}」，立即转人工，不再解释"})
+            return f"检测到「{kw}」"
+    # 主播口播承诺：不是"提到主播"就转，而是"主播 + 承诺类动作"才转
+    if "主播" in text and any(w in text for w in ("说", "送", "承诺", "答应", "保证", "赠")):
+        trace.append("兜底 → 主播口播承诺，需人工确认")
+        steps.append({"kind": "handoff", "title": "直播口误风险",
+                      "detail": "口播承诺不能由机器人复述确认，转人工"})
+        return "主播口播承诺需人工确认"
+    for word in ("没解决", "答非所问", "说了半天", "敷衍", "你们到底"):
+        if word in text:
+            trace.append(f"兜底 → 多轮未解决「{word}」")
+            steps.append({"kind": "handoff", "title": "多轮未解决",
+                          "detail": f"检测到「{word}」，按业务规则转人工"})
+            return f"多轮未解决（{word}）"
+    return None
+
+
+# ============================================================================
+# 主流程
+# ============================================================================
+
+ORDER_QUERY_RE = re.compile(
+    r"(我的|帮我|查一下|查下|查询|查查).{0,8}(订单|快递|物流|包裹|退款)"
+    r"|(订单|快递|物流|包裹).{0,6}(到哪|到哪了|在哪|进度|状态|怎么样)"
+    r"|退款.{0,4}(进度|到哪)"
+)
+
+
+def is_order_query(text: str) -> bool:
+    return bool(ORDER_QUERY_RE.search(text))
+
+
+def is_cancel(text: str) -> bool:
+    return any(w in text for w in ("算了", "不用了", "不查了", "不问了", "取消", "没事了", "先这样"))
+
+
+SELF_SERVICE = "好的～您可以在「我的订单」页查看物流和售后进度，也可以随时回来找我。"
+
+
+def build_summary(ctx: dict, text: str, reason: str) -> list[str]:
+    product = PRODUCT_BY_SKU.get(ctx.get("sku"))
+    order = find_order(ctx.get("order_no"))
+    summary = [f"咨询内容：{text}", f"触发原因：{reason}"]
+    if ctx.get("order_no"):
+        summary.append(f"订单：{ctx['order_no']} · {ctx.get('order_status', '')}")
+    if order and order.get("refund"):
+        summary.append(f"退款：{order['refund']['stage']}，预计 {order['refund']['eta']} 到账")
+    if product:
+        summary.append(f"商品：{product['name']}（{product['sku']}）")
+    if ctx.get("days_since_sign") is not None:
+        summary.append(f"签收：{ctx['days_since_sign']} 天")
+    if ctx.get("repeated_48h"):
+        summary.append("标签：48 小时内重复进线")
+    return summary
+
+
+def respond(text: str, ctx: dict | None = None, pending: str | None = None,
+            now: datetime | None = None, engine=None) -> dict:
+    ctx = dict(ctx or {})
+    now = now or datetime.now()
+    ctx.setdefault("hour", now.hour)
+    engine = engine or LocalEngine()
+    trace: list[str] = []
+    steps: list[dict] = []
+    cards: list[dict] = []
+    quick: list[str] = []
+    resumed_aftersale = False
+    resumed_order = False
+
+    def done(**kw):
+        base = {
+            "route": "bot", "rule": "R5", "answer": None, "ask": None, "pending": None,
+            "reason": "", "trace": trace, "steps": steps, "cards": cards,
+            "quick_replies": quick, "handoff": None, "intent": None, "ctx": ctx,
+        }
+        base.update(kw)
+        return base
+
+    def handoff(reason: str, rule_id: str = "R5"):
+        trace.append(f"转人工 → {reason}")
+        # 先把上下文交给人工，再清掉订单派生状态，避免后续无关话题被 R1 永久劫持
+        summary = build_summary(ctx, text, reason)
+        for key in ("order_no", "order_status", "days_since_sign", "amount",
+                    "_order_loaded", "order_attempts"):
+            ctx.pop(key, None)
+        return done(
+            route="human", rule=rule_id, reason=reason, pending=None,
+            handoff={
+                "agent": "林晓", "avatar": "林", "eta": "约 30 秒", "queue": 2,
+                "reason": reason, "summary": summary,
+            },
+            quick_replies=["我的订单", "继续咨询"],
+        )
+
+    # ① 槽位等待期间，明确要人工 / 高危词优先于槽位解析
+    if pending and (reason := handoff_reason(text, trace, steps)):
+        return handoff(reason, "R5")
+
+    # ② 待补充槽位
+    if pending == "days":
+        if is_cancel(text):
+            trace.append("槽位 → 用户取消签收天数追问")
+            steps.append({"kind": "slot", "title": "结束签收天数追问",
+                          "detail": "用户说「算了」，改为自助售后入口，不再纠缠"})
+            return done(answer="好的～您可以在「我的订单」页找到「申请售后」入口，也可以随时回来找我。",
+                        quick_replies=["申请退货", "退款多久到账", "转人工"])
+        days = parse_days(text)
+        if days is None:
+            trace.append("槽位 → 仍在等签收天数")
+            steps.append({"kind": "slot", "title": "仍在等签收天数",
+                          "detail": "没有读出天数，再追问一次"})
+            return done(ask="请问您签收几天了？（例如：3 天）", pending="days",
+                        quick_replies=["3 天", "7 天", "10 天", "不知道"])
+        ctx["days_since_sign"] = days
+        resumed_aftersale = True
+        trace.append(f"槽位 → 补充签收天数 = {days}，恢复原意图（退货）")
+        steps.append({"kind": "slot", "title": "槽位已补齐 · 签收天数",
+                      "detail": f"{days} 天，继续执行退货规则"})
+
+    if pending == "order_no":
+        if is_cancel(text):
+            trace.append("槽位 → 用户取消订单号追问")
+            steps.append({"kind": "slot", "title": "结束订单号追问",
+                          "detail": "用户说「算了」，改为自助查询指引，不再纠缠"})
+            return done(answer=SELF_SERVICE, quick_replies=["查物流", "查退款", "我要退货"])
+        order = find_order(parse_order_no(text))
+        if order is None:
+            attempts = int(ctx.get("order_attempts", 0)) + 1
+            ctx["order_attempts"] = attempts
+            if attempts >= 2:
+                trace.append("槽位 → 连续两次未识别订单号，结束追问")
+                steps.append({"kind": "slot", "title": "订单号未识别",
+                              "detail": "连续两次没查到，给自助指引，避免死循环"})
+                return done(answer="没有查到该订单，请核对订单号，或在「我的订单」页直接查看物流与售后进度。",
+                            quick_replies=["我要退货", "什么时候发货"])
+            trace.append("槽位 → 订单号未识别，再给一次机会")
+            steps.append({"kind": "slot", "title": "订单号未识别",
+                          "detail": f"第 {attempts} 次没查到，请用户核对"})
+            return done(ask="没有查到对应订单，请核对订单号（例如 DY20261206001）。",
+                        pending="order_no",
+                        quick_replies=["DY20261206001", "DY20261128003", "算了"])
+        hydrate_order(ctx, order)
+        ctx["_order_loaded"] = order["order_no"]
+        resumed_order = True
+        trace.append(f"槽位 → 订单号 {order['order_no']} 已补齐，带入订单上下文")
+        steps.append({"kind": "slot", "title": "槽位已补齐 · 订单号",
+                      "detail": f"{order['order_no']} · {order['status']} · {order['item']}"})
+
+    # ③ 带入订单上下文
+    # - 对话里直接输入订单号：强制用订单数据（用户此刻的选择优先）
+    # - 场景面板已经给了状态/金额/天数：只补空缺，不覆盖手填值
+    if not resumed_order:
+        order = None
+        typed_no = parse_order_no(text)
+        if typed_no:
+            order = find_order(typed_no)
+            if order:
+                hydrate_order(ctx, order)
+                ctx["_order_loaded"] = order["order_no"]
+                resumed_order = True
+                steps.append({"kind": "slot", "title": "识别到订单号",
+                              "detail": f"{order['order_no']} · {order['status']}"})
+    if order is None and ctx.get("order_no"):
+        order = find_order(ctx["order_no"])
+        if order and ctx.get("_order_loaded") != order["order_no"]:
+            hydrate_order(ctx, order, only_missing=True)
+            ctx["_order_loaded"] = order["order_no"]
+    if not ctx.get("order_no"):
+        ctx.pop("_order_loaded", None)
+
+    # ④ 分流
+    action, rule = route(ctx, trace, steps)
+    if action == "human":
+        return handoff(f"分流规则 {rule['id']}：{rule['desc']}", rule["id"])
+
+    # ⑤ 高危词 / 用户要求人工 / 多轮未解决
+    if reason := handoff_reason(text, trace, steps):
+        return handoff(reason, rule["id"])
+
+    # ⑥ 订单查询缺订单号 → 追问一次
+    if is_order_query(text) and not ctx.get("order_no") and not resumed_order:
+        ctx.pop("order_attempts", None)
+        trace.append("槽位 → 订单查询缺少订单号，先追问")
+        steps.append({"kind": "slot", "title": "缺少槽位 · 订单号",
+                      "detail": "物流/退款进度需要订单号，先追问一次"})
+        return done(ask="请提供订单号（例如 DY20261206001），我帮您查物流和售后进度。",
+                    pending="order_no", quick_replies=["DY20261206001", "DY20261128003", "算了"])
+
+    # ⑦ 售后规则
+    intent_text = "退货" if resumed_aftersale else text
+    result = aftersale(intent_text, ctx, trace, steps)
+    if result == "__ASK_DAYS__":
+        return done(ask="请问您签收几天了？（例如：3 天）", pending="days",
+                    quick_replies=["3 天", "7 天", "10 天", "不知道"])
+    if result == "__HANDOFF__":
+        return handoff("售后已超期，需人工核实", rule["id"])
+    if result:
+        if ctx.get("product_type") != "custom" and ctx.get("days_since_sign") is not None \
+                and ctx["days_since_sign"] <= 7:
+            cards.append({"type": "aftersale", "title": "7 天无理由退货", "action": "申请退货",
+                          "note": "机器人只发起卡片，不直接退款"})
+        return done(answer=result, rule=rule["id"], quick_replies=["申请退货", "退货运费谁承担", "转人工"])
+
+    # ⑧ 订单查询：已拿到订单号
+    if order and (is_order_query(text) or resumed_order):
+        answer, card = order_answer(order, text, trace, steps)
+        cards.append(card)
+        return done(answer=answer, rule=rule["id"], quick_replies=["退款进度", "我要退货", "转人工"])
+
+    # ⑨ 多意图：先答主问题，再答第二个
+    parts = [p.strip(" ？?。") for p in re.split(r"[，,。；;]|顺便|另外|还有|再问", text) if p.strip()]
+    if len(parts) >= 2:
+        hits = []
+        for part in parts:
+            faq = engine.classify(part)
+            if faq and all(faq["id"] != h["id"] for h in hits):
+                hits.append(faq)
+        if len(hits) >= 2:
+            answers = [pick_answer(f, text) for f in hits]
+            trace.append("多意图 → " + " + ".join(f"{f['id']}「{f['standard']}」" for f in hits))
+            steps.append({"kind": "intent", "title": "识别到多意图",
+                          "detail": "先答主问题，再答第二个：" + "、".join(f["standard"] for f in hits)})
+            return done(answer="\n\n".join(answers), rule=rule["id"],
+                        intent={"id": hits[0]["id"], "name": hits[0]["standard"]},
+                        quick_replies=["转人工", "还有别的优惠吗"])
+
+    # ⑩ 单意图 FAQ
+    faq = engine.classify(text, trace)
+    if faq:
+        if is_expired(faq, now):
+            trace.append(f"知识 → {faq['id']} 已过期（valid_to={faq['valid_to']}）")
+            steps.append({"kind": "knowledge", "title": f"{faq['id']} · 已过期",
+                          "detail": f"valid_to={faq['valid_to']}，改口说活动已结束"})
+            return done(answer=f"该活动已于 {faq['valid_to'][:10]} 结束，当前活动请以商品页为准。",
+                        rule=rule["id"], intent={"id": faq["id"], "name": faq["standard"]},
+                        quick_replies=["现在有什么活动", "能便宜点吗"])
+        answer = pick_answer(faq, text)
+        steps.append({"kind": "knowledge", "title": f"{faq['id']} · {faq['standard']}",
+                      "detail": f"命中 FAQ（{faq['category']}），固定答案不让模型自由生成"})
+        if faq["id"] == "F05":
+            cards.append({"type": "aftersale", "title": "7 天无理由退货", "action": "申请退货",
+                          "note": "商品需不影响二次销售、吊牌完整"})
+        return done(answer=answer, rule=rule["id"], intent={"id": faq["id"], "name": faq["standard"]},
+                    quick_replies=["退货运费谁承担", "退款多久到账", "转人工"])
+
+    # ⑪ 商品属性
+    if value := match_attr(text, ctx, trace, steps):
+        return done(answer=f"这款的参数是：{value}。", rule=rule["id"],
+                    quick_replies=["还有其他颜色吗", "什么时候发货", "转人工"])
+
+    # ⑫ 寒暄 / 道谢：礼貌收尾，不占用人工
+    if any(w in text for w in ("谢谢", "感谢", "辛苦", "好的", "收到")) and len(text.strip()) <= 8:
+        return done(answer="不客气～还有问题随时找我。", rule=rule["id"],
+                    quick_replies=["查物流", "我要退货", "转人工"])
+    if text.strip() in ("在吗", "在不在", "你好", "您好") or "在吗" in text:
+        return done(answer="在的～我是小禾，查物流、开发票、退换货都可以，您想了解什么？",
+                    rule=rule["id"], quick_replies=["什么时候发货", "我要退货", "转人工"])
+
+    # ⑬ 兜底
+    trace.append("兜底 → 未识别，转人工")
+    return handoff("未能识别意图", rule["id"])
+
+
+# ============================================================================
+# 会话
+# ============================================================================
+
+class Session:
+    def __init__(self, engine=None):
+        self.ctx: dict = {}
+        self.pending: str | None = None
+        self.turns: list[str] = []
+        self.engine = engine or LocalEngine()
+
+    def ask(self, text: str) -> dict:
+        self.turns.append(text)
+        res = respond(text, self.ctx, self.pending, engine=self.engine)
+        self.ctx = res.get("ctx", self.ctx)
+        self.pending = res.get("pending")
+        return res
+
+    def reset(self):
+        self.ctx = {}
+        self.pending = None
+        self.turns = []
+
+
+# ============================================================================
+# 评估
+# ============================================================================
+
+def evaluate(engine=None, persist: bool = True) -> dict:
+    cases = load("cases.json")
+    engine = engine or LocalEngine()
+    started = time.perf_counter()
+    passed, failures, results = 0, [], []
+    for c in cases:
+        turns = c.get("turns") or [c["text"]]
+        session = Session(engine)
+        session.ctx.update(c.get("ctx", {}))
+        res = None
+        for t in turns:
+            res = session.ask(t)
+        ok = res["route"] == c["expect"]["route"]
+        detail = ""
+        if ok and c["expect"].get("ask"):
+            ok = bool(res.get("ask"))
+            detail = "" if ok else "应为追问，实际直接作答"
+        if ok and c["expect"].get("contains"):
+            if not res.get("answer") or c["expect"]["contains"] not in res["answer"]:
+                ok = False
+                detail = f"答案缺「{c['expect']['contains']}」"
+        if ok and c["expect"].get("contains_all"):
+            missing = [x for x in c["expect"]["contains_all"] if not res.get("answer") or x not in res["answer"]]
+            if missing:
+                ok = False
+                detail = "答案缺「" + "、".join(missing) + "」"
+        actual = res.get("answer") or (("追问：" + res["ask"]) if res.get("ask") else "（转人工）")
+        if not ok:
+            detail = detail or f"应为 {c['expect']['route']}，实际 {res['route']}"
+            failures.append((c, res, detail))
+        passed += ok
+        results.append({
+            "id": c["id"], "category": c.get("category", "未分类"),
+            "text": " / ".join(turns), "passed": bool(ok), "detail": detail,
+            "expected": c["expect"], "actual": actual[:120], "route": res["route"],
+        })
+        if persist:
+            store.append(f"eval:{c['id']}", " / ".join(turns), res,
+                         {"source": "eval", "case_id": c["id"], "passed": ok,
+                          "expected": c["expect"], "actual": actual[:160],
+                          "case_category": c.get("category", "未分类")})
+
+    by_category = {}
+    for r in results:
+        b = by_category.setdefault(r["category"], {"total": 0, "passed": 0})
+        b["total"] += 1
+        b["passed"] += int(r["passed"])
+    cat_rows = []
+    for key in CATEGORY_ORDER + sorted(k for k in by_category if k not in CATEGORY_ORDER):
+        if key in by_category:
+            b = by_category[key]
+            cat_rows.append({"key": key, "total": b["total"], "passed": b["passed"],
+                             "rate": round(b["passed"] / b["total"], 3) if b["total"] else 0})
+    duration_ms = round((time.perf_counter() - started) * 1000, 1)
+    summary = {
+        "total": len(cases), "passed": passed,
+        "rate": round(passed / len(cases), 3) if cases else 0,
+        "engine": getattr(engine, "name", "local"),
+        "duration_ms": duration_ms,
+        "categories": cat_rows,
+        "results": results,
+        "failures": [{"id": c["id"], "text": " / ".join(c.get("turns") or [c["text"]]),
+                      "why": why,
+                      "actual": (res.get("answer") or "（转人工）")[:100]} for c, res, why in failures],
+    }
+
+    print(f"评估：{len(cases)} 条用例 · 引擎 = {summary['engine']} · 耗时 {duration_ms}ms")
+    print(f"通过 {passed}/{len(cases)} = {passed / len(cases):.1%}" if cases else "没有用例")
+    print("按类别：" + " · ".join(f"{r['key']} {r['passed']}/{r['total']}" for r in cat_rows))
+    if failures:
+        print("\n失败清单：")
+        for c, res, why in failures:
+            print(f"  · [{c['id']}] {why}")
+            print(f"    实际：{(res.get('answer') or '（转人工）')[:80]}")
+    else:
+        print("（失败用例会自动进网页 /logs 的「待标注」；本次没有失败）")
+    return summary
+
+
+# ============================================================================
+# 入口
+# ============================================================================
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ask")
+    ap.add_argument("--chat", action="store_true")
+    ap.add_argument("--eval", action="store_true")
+    ap.add_argument("--engine", choices=["local", "llm"], default="local")
+    ap.add_argument("--days", type=int)
+    ap.add_argument("--product", choices=["normal", "custom"], default="normal")
+    ap.add_argument("--order-status")
+    ap.add_argument("--order-no")
+    ap.add_argument("--amount", type=float)
+    ap.add_argument("--sku", default="P1")
+    ap.add_argument("--logs", action="store_true", help="打印会话日志统计")
+    ap.add_argument("--label", nargs="+", metavar=("TURN_ID", "CATEGORY"))
+    args = ap.parse_args()
+
+    if args.logs:
+        s = store.stats()
+        print(f"总轮次 {s['total']}｜转人工率 {s['handoff_rate']:.0%}｜待标注 {s['unlabeled']}")
+        print("按路由：", s["by_route"])
+        print("按归因：", s["by_category"])
+        print("转人工原因 Top5：", s["top_reasons"])
+        return 0
+
+    if args.label:
+        tid, cat = args.label[0], args.label[1]
+        note = " ".join(args.label[2:])
+        store.set_label(tid, cat, note)
+        print(f"已标注 {tid} → {cat} {note}")
+        return 0
+
+    engine = make_engine(args.engine)
+
+    if args.eval:
+        summary = evaluate(engine)
+        return 0 if not summary["failures"] else 1
+
+    session = Session(engine)
+    session.ctx.update({"product_type": args.product, "sku": args.sku})
+    if args.days is not None:
+        session.ctx["days_since_sign"] = args.days
+    if args.order_status:
+        session.ctx["order_status"] = args.order_status
+    if args.order_no:
+        session.ctx["order_no"] = args.order_no
+    if args.amount:
+        session.ctx["amount"] = args.amount
+
+    def show(res: dict):
+        for line in res["trace"]:
+            if line:
+                print("  -", line)
+        if res["route"] == "human":
+            print("→ 转人工（" + res.get("reason", "") + "）")
+        elif res.get("answer"):
+            print("→ 机器人：", res["answer"])
+        elif res.get("ask"):
+            print("→ 机器人（追问）：", res["ask"])
+
+    if args.ask:
+        print("用户：", args.ask)
+        res = session.ask(args.ask)
+        show(res)
+        store.append("cli", args.ask, res)
+        return 0
+
+    if args.chat:
+        print("输入问题（exit 退出）。上下文：普通商品、白天、正常订单。")
+        while True:
+            try:
+                text = input("用户：").strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if text in ("exit", "quit"):
+                break
+            res = session.ask(text)
+            show(res)
+            store.append("cli", text, res)
+        return 0
+
+    print("用法：--ask \"问题\" | --eval | --chat [--engine local|llm]")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

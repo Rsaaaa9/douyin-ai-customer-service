@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+<title>青禾智服 · AI 客服工作台</title>
+<meta name="description" content="抖音电商客服 AI 演示：分流、意图、知识、多轮槽位、转人工与周报。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230A84FF'/%3E%3Cpath d='M20 40c6-14 18-20 26-20-2 10-8 22-22 24' fill='none' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="ambient" aria-hidden="true">
+  <span class="ambient-a"></span><span class="ambient-b"></span><span class="ambient-c"></span>
+</div>
+
+<div class="app-shell" id="appShell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M5 16c2.8-6.2 8-9.3 14-9.3-.8 4.7-3.6 10.4-10.6 11.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M8 18c1.2-3.6 3.5-6.3 7-8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      </div>
+      <div class="brand-text">
+        <h1>青禾智服</h1>
+        <p>AI SERVICE STUDIO</p>
+      </div>
+    </div>
+
+    <button class="store-card" type="button" id="storeCard">
+      <span class="store-avatar">青</span>
+      <span class="store-copy">
+        <b>青禾生活馆</b>
+        <small>演示店铺 · 抖音电商</small>
+      </span>
+      <span class="store-live"><i></i>在线</span>
+    </button>
+
+    <nav class="nav" aria-label="主导航">
+      <button type="button" data-nav="chat" class="active">
+        <span class="nav-icon" data-icon="chat"></span><span>对话</span><span class="nav-badge" id="navChatBadge">AI</span>
+      </button>
+      <button type="button" data-nav="logs">
+        <span class="nav-icon" data-icon="logs"></span><span>会话日志</span><span class="nav-count" id="navLogCount"></span>
+      </button>
+      <button type="button" data-nav="eval">
+        <span class="nav-icon" data-icon="eval"></span><span>效果评估</span>
+      </button>
+      <button type="button" data-nav="report">
+        <span class="nav-icon" data-icon="report"></span><span>数据周报</span>
+      </button>
+      <button type="button" data-nav="kb">
+        <span class="nav-icon" data-icon="book"></span><span>知识库</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-note">
+      <div class="note-icon" data-icon="sparkles"></div>
+      <div>
+        <b>演示模式</b>
+        <p>本地规则引擎 · 零依赖 · 可离线运行</p>
+      </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="theme-seg" role="group" aria-label="外观">
+        <button type="button" data-theme-opt="auto" title="跟随系统" aria-label="跟随系统外观"><span data-icon="monitor"></span></button>
+        <button type="button" data-theme-opt="light" title="浅色" aria-label="浅色外观"><span data-icon="sun"></span></button>
+        <button type="button" data-theme-opt="dark" title="深色" aria-label="深色外观"><span data-icon="moon"></span></button>
+      </div>
+      <div class="user-chip">
+        <span class="user-avatar">训</span>
+        <span><b>训练师工作台</b><small>本地演示环境</small></span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h2 id="topTitle">对话</h2>
+        <p id="topSubtitle">分流 · 意图 · 知识 · 多轮 · 兜底</p>
+      </div>
+      <div class="topbar-actions" id="topActions"></div>
+    </header>
+
+    <div class="page-wrap" id="pageWrap">
+      <!-- 对话 -->
+      <section class="page page-chat" data-page-view="chat" aria-label="对话">
+        <div class="chat-layout">
+          <div class="chat-panel">
+            <header class="chat-head">
+              <div class="bot-avatar">
+                <span>禾</span><i class="online-dot"></i>
+              </div>
+              <div class="chat-ident">
+                <b>小禾 · 智能客服</b>
+                <span><i></i>在线 · 平均 1.2 秒响应</span>
+              </div>
+              <div class="chat-head-actions">
+                <button class="icon-btn" type="button" id="scenarioBtn" aria-label="调整演示场景" title="调整场景">
+                  <span data-icon="sliders"></span>
+                </button>
+                <button class="icon-btn" type="button" id="resetChatBtn" aria-label="新会话" title="新会话">
+                  <span data-icon="refresh"></span>
+                </button>
+              </div>
+            </header>
+
+            <div class="chat-scroll" id="chatScroll">
+              <div class="chat-intro" id="chatIntro">
+                <div class="intro-orb"><span data-icon="leaf"></span></div>
+                <h3>你好，我是小禾</h3>
+                <p>青禾生活馆的 AI 客服。查物流、开发票、退换货，或者直接转人工，都可以。</p>
+                <div class="starter-grid" id="starterGrid"></div>
+                <div class="intro-foot"><span data-icon="shield"></span>涉及退款与赔偿会自动转人工</div>
+              </div>
+              <div class="messages" id="messages" aria-live="polite"></div>
+            </div>
+
+            <div class="composer-wrap">
+              <div class="quick-row" id="quickRow"></div>
+              <form class="composer" id="chatForm">
+                <button class="composer-plus" type="button" id="plusBtn" aria-label="更多">
+                  <span data-icon="plus"></span>
+                </button>
+                <input id="chatInput" type="text" placeholder="输入你的问题…" autocomplete="off"
+                       enterkeyhint="send" aria-label="输入问题">
+                <button class="send-btn" type="submit" aria-label="发送">
+                  <span data-icon="arrowUp"></span>
+                </button>
+              </form>
+              <div class="composer-note">AI 生成内容仅供参考 · 转人工会同步上下文</div>
+            </div>
+          </div>
+
+          <aside class="context-rail" aria-label="当前场景">
+            <div class="rail-card scenario-card" id="scenarioCard"></div>
+            <div class="rail-card route-card" id="routeCard"></div>
+            <div class="rail-card tip-card">
+              <div class="tip-head"><span data-icon="sparkles"></span><b>面试演示提示</b></div>
+              <ul>
+                <li>点「调整场景」切换订单状态、签收天数、48h 重复进线。</li>
+                <li>每条回复下的「思考过程」展示分流、意图、知识与规则。</li>
+                <li>说「我的快递到哪了」体验订单号多轮槽位。</li>
+              </ul>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 会话日志 -->
+      <section class="page page-logs" data-page-view="logs" hidden aria-label="会话日志">
+        <div class="page-head">
+          <div>
+            <h3>会话日志</h3>
+            <p>分层抽样、五类归因，每条都能看到机器人为什么这么答。</p>
+          </div>
+          <button class="btn btn-ghost" type="button" id="refreshLogs"><span data-icon="refresh"></span>刷新</button>
+        </div>
+        <div class="stat-strip" id="logStats"></div>
+        <div class="toolbar">
+          <div class="segmented" id="logFilters" role="tablist">
+            <button type="button" class="active" data-filter="all">全部</button>
+            <button type="button" data-filter="unlabeled">待标注</button>
+            <button type="button" data-filter="human">转人工</button>
+            <button type="button" data-filter="resolved">已解决</button>
+          </div>
+          <label class="search-box">
+            <span data-icon="search"></span>
+            <input id="logSearch" type="search" placeholder="搜索问题、原因、答案" aria-label="搜索日志">
+          </label>
+        </div>
+        <div class="list-stack" id="logList"></div>
+      </section>
+
+      <!-- 评估 -->
+      <section class="page page-eval" data-page-view="eval" hidden aria-label="效果评估">
+        <div class="page-head">
+          <div>
+            <h3>效果评估</h3>
+            <p>正常 / 边界 / 对抗 / 多轮 / 知识，五类用例每次改动都回归。</p>
+          </div>
+          <button class="btn btn-primary" type="button" id="runEvalBtn"><span data-icon="play"></span>重新运行</button>
+        </div>
+        <div class="eval-hero card">
+          <div class="ring" id="evalRing" style="--p:0"><div class="ring-inner"><b id="evalPass">—</b><span id="evalRate">尚未运行</span></div></div>
+          <div class="eval-summary">
+            <div class="eyebrow">本地规则引擎</div>
+            <h4 id="evalTitle">正在读取评估结果…</h4>
+            <p id="evalDesc">评估会把失败用例自动写入会话日志，进入「待标注」队列。</p>
+            <div class="eval-facts" id="evalFacts"></div>
+          </div>
+        </div>
+        <div class="eval-cats" id="evalCats"></div>
+        <div class="toolbar">
+          <div class="segmented" id="evalFilters">
+            <button type="button" class="active" data-filter="all">全部用例</button>
+            <button type="button" data-filter="fail">只看失败</button>
+          </div>
+          <span class="toolbar-note" id="evalNote"></span>
+        </div>
+        <div class="list-stack eval-list" id="evalList"></div>
+      </section>
+
+      <!-- 周报 -->
+      <section class="page page-report" data-page-view="report" hidden aria-label="数据周报">
+        <div class="page-head">
+          <div>
+            <h3>数据周报</h3>
+            <p>量、质、体验、钱四个维度一起看，指标是报警器，归因回到日志。</p>
+          </div>
+          <span class="demo-badge"><i></i>含演示数据</span>
+        </div>
+        <div class="metric-grid" id="metricGrid"></div>
+        <div class="report-grid">
+          <div class="card chart-card">
+            <div class="card-head"><h4>近 7 日咨询量</h4><span id="trendTotal" class="muted"></span></div>
+            <div id="trendChart" class="trend-chart"></div>
+          </div>
+          <div class="card narrative-card">
+            <div class="card-head"><h4>本周结论</h4><span class="tag tag-blue">结论先行</span></div>
+            <div id="narrative"></div>
+          </div>
+        </div>
+        <div class="report-grid">
+          <div class="card">
+            <div class="card-head"><h4>badcase 归因</h4><span class="muted">五类归因</span></div>
+            <div id="attrBars" class="bars"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h4>转人工原因 Top 5</h4><span class="muted">对话口径</span></div>
+            <div id="reasonBars" class="bars"></div>
+          </div>
+        </div>
+        <div class="card eval-report-card">
+          <div class="card-head"><h4>评估分类通过率</h4><span class="muted" id="reportEvalNote"></span></div>
+          <div class="eval-cats" id="reportEvalCats"></div>
+        </div>
+        <div class="card action-card">
+          <div class="card-head"><h4>下周动作</h4><span class="muted">带验收标准</span></div>
+          <div id="nextActions" class="action-list"></div>
+        </div>
+      </section>
+
+      <!-- 知识库 -->
+      <section class="page page-kb" data-page-view="kb" hidden aria-label="知识库">
+        <div class="page-head">
+          <div>
+            <h3>知识库</h3>
+            <p>政策进 FAQ、商品进属性、流程进售后方案、风险进分流规则。</p>
+          </div>
+          <span class="demo-badge"><i></i>可离线演示</span>
+        </div>
+        <div class="segmented kb-tabs" id="kbTabs" role="tablist">
+          <button type="button" class="active" data-tab="faq">FAQ</button>
+          <button type="button" data-tab="products">商品知识</button>
+          <button type="button" data-tab="flows">售后流程</button>
+          <button type="button" data-tab="policy">分流与兜底</button>
+        </div>
+        <div id="kbContent"></div>
+      </section>
+    </div>
+  </main>
+
+  <nav class="tabbar" aria-label="底部导航">
+    <button type="button" data-nav="chat" class="active"><span data-icon="chat"></span><b>对话</b></button>
+    <button type="button" data-nav="logs"><span data-icon="logs"></span><b>日志</b></button>
+    <button type="button" data-nav="eval"><span data-icon="eval"></span><b>评估</b></button>
+    <button type="button" data-nav="report"><span data-icon="report"></span><b>周报</b></button>
+    <button type="button" data-nav="kb"><span data-icon="book"></span><b>知识</b></button>
+  </nav>
+</div>
+
+<div class="sheet-scrim" id="sheetScrim" hidden></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1" hidden>
+  <div class="sheet-grabber"></div>
+  <header class="sheet-head">
+    <h3 id="sheetTitle">详情</h3>
+    <button class="icon-btn" type="button" id="sheetClose" aria-label="关闭"><span data-icon="close"></span></button>
+  </header>
+  <div class="sheet-body" id="sheetBody"></div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
