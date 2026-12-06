@@ -374,6 +374,47 @@ def is_cancel(text: str) -> bool:
 
 SELF_SERVICE = "好的～您可以在「我的订单」页查看物流和售后进度，也可以随时回来找我。"
 
+ISSUE_LABELS = {
+    "unreceived": "还没收到",
+    "signed_not_received": "显示签收但没收到",
+    "missing_item": "少件/空包",
+    "damaged_wrong": "破损/错发",
+    "refund_progress": "退款进度",
+}
+ISSUE_OPTIONS = ["还没收到", "显示签收没拿到", "少件/空包", "破损/错发"]
+VAGUE_ORDER_WORDS = (
+    "我的东西", "我的货", "我的包裹呢", "我的快递呢", "我的件呢",
+    "东西呢", "货呢", "我的东西到哪了", "我的货到哪了",
+    "我的快递到哪了", "我的包裹到哪了", "我的订单到哪了",
+)
+
+
+def parse_issue_type(text: str) -> str | None:
+    """把用户对包裹问题的描述归到一个可处理的分支。"""
+    t = text.strip()
+    if any(w in t for w in ("少件", "少了一", "空包", "包裹是空", "只收到部分", "少了", "缺件")):
+        return "missing_item"
+    if any(w in t for w in ("破损", "压坏", "摔坏", "坏了", "发错", "错发", "颜色不对", "不是我要的")):
+        return "damaged_wrong"
+    if any(w in t for w in ("显示签收", "签收没拿到", "签收了没收到", "签收但没", "门口没有", "驿站没有", "没拿到")):
+        return "signed_not_received"
+    if any(w in t for w in ("退款", "退到", "钱什么时候")):
+        return "refund_progress"
+    if any(w in t for w in ("没收到", "还没到", "没到", "怎么还没", "物流不动", "没更新", "没动静")):
+        return "unreceived"
+    return None
+
+
+def is_vague_order_issue(text: str) -> bool:
+    if parse_issue_type(text):
+        return False
+    return any(w in text for w in VAGUE_ORDER_WORDS)
+
+
+def is_order_issue_context(text: str) -> bool:
+    return any(w in text for w in ("我的东西", "我的货", "我的包裹", "我的快递", "我的订单", "我的件")) \
+        or is_vague_order_issue(text)
+
 
 def build_summary(ctx: dict, text: str, reason: str) -> list[str]:
     product = PRODUCT_BY_SKU.get(ctx.get("sku"))
@@ -387,6 +428,8 @@ def build_summary(ctx: dict, text: str, reason: str) -> list[str]:
         summary.append(f"商品：{product['name']}（{product['sku']}）")
     if ctx.get("days_since_sign") is not None:
         summary.append(f"签收：{ctx['days_since_sign']} 天")
+    if ctx.get("issue_type"):
+        summary.append(f"问题类型：{ISSUE_LABELS.get(ctx['issue_type'], ctx['issue_type'])}")
     if ctx.get("repeated_48h"):
         summary.append("标签：48 小时内重复进线")
     return summary
@@ -414,15 +457,16 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
         base.update(kw)
         return base
 
-    def handoff(reason: str, rule_id: str = "R5"):
+    def handoff(reason: str, rule_id: str = "R5", answer: str | None = None):
         trace.append(f"转人工 → {reason}")
         # 先把上下文交给人工，再清掉订单派生状态，避免后续无关话题被 R1 永久劫持
         summary = build_summary(ctx, text, reason)
         for key in ("order_no", "order_status", "days_since_sign", "amount",
-                    "_order_loaded", "order_attempts"):
+                    "_order_loaded", "order_attempts", "issue_type",
+                    "issue_type_attempts", "order_help"):
             ctx.pop(key, None)
         return done(
-            route="human", rule=rule_id, reason=reason, pending=None,
+            route="human", rule=rule_id, reason=reason, answer=answer, pending=None,
             handoff={
                 "agent": "林晓", "avatar": "林", "eta": "约 30 秒", "queue": 2,
                 "reason": reason, "summary": summary,
@@ -430,11 +474,110 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
             quick_replies=["我的订单", "继续咨询"],
         )
 
+    def clear_issue():
+        ctx.pop("issue_type", None)
+        ctx.pop("issue_type_attempts", None)
+        ctx.pop("order_help", None)
+
+    def ask_order_for_issue(issue: str | None):
+        ctx["order_help"] = True
+        if issue:
+            ctx["issue_type"] = issue
+        return done(
+            ask="请提供订单号（例如 DY20261201008），我帮您判断是物流、少件还是破损。",
+            pending="order_no",
+            quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"],
+        )
+
+    def order_issue_branch(issue: str, order: dict | None):
+        """包裹异常的分支动作：能答的答，涉及补发/赔付的只收证并转人工。"""
+        label = ISSUE_LABELS.get(issue, issue)
+        steps.append({"kind": "rule", "title": f"包裹问题 · {label}",
+                      "detail": "先判断订单状态，再决定直接答 / 收证转人工"})
+        if order is None:
+            return ask_order_for_issue(issue)
+
+        if issue == "refund_progress":
+            if order.get("status") in ("售后中", "退款中"):
+                return handoff("退款进度需人工核实", "R1",
+                               answer="您的订单处于售后/退款流程中，我帮您转人工核实进度。")
+            answer, card = order_answer(order, "退款到哪了", trace, steps)
+            cards.append(card)
+            clear_issue()
+            return done(answer=answer, rule="R5", quick_replies=["转人工", "退款多久到账"])
+
+        if issue == "unreceived":
+            if order.get("status") in ("待发货", "待付款"):
+                if ctx.get("product_type") == "custom":
+                    answer = "定制商品正在制作中，预计 5-7 天发出，具体以订单页显示为准。"
+                else:
+                    f01 = next((f for f in FAQ if f["id"] == "F01"), None)
+                    answer = pick_answer(f01, "什么时候发货") if f01 else "仓库会尽快为您发货，具体以订单页为准。"
+                cards.append({"type": "order", "order": order})
+                clear_issue()
+                return done(answer=answer, rule="R5", quick_replies=["退款进度", "我要退货", "转人工"])
+            if order.get("status") == "已签收":
+                f12 = next((f for f in FAQ if f["id"] == "F12"), None)
+                answer = (pick_answer(f12, "显示签收但没收到") if f12
+                          else "系统显示已签收。先确认家人/门卫/驿站是否代收；仍未找到请联系客服核查。")
+                return handoff("显示签收但未收到，需快递核查", "R5", answer=answer)
+            answer, card = order_answer(order, "我的快递到哪了", trace, steps)
+            cards.append(card)
+            clear_issue()
+            return done(answer=answer, rule="R5", quick_replies=["显示签收没拿到", "少件/空包", "转人工"])
+
+        if issue == "signed_not_received":
+            f12 = next((f for f in FAQ if f["id"] == "F12"), None)
+            answer = (pick_answer(f12, "显示签收但没收到") if f12
+                      else "系统显示已签收。先确认家人/门卫/驿站是否代收；仍未找到请联系客服核查。")
+            return handoff("显示签收但未收到，需快递核查", "R5", answer=answer)
+
+        if issue == "missing_item":
+            f11 = next((f for f in FAQ if f["id"] == "F11"), None)
+            answer = (pick_answer(f11, "少发错发") if f11
+                      else "请提供开箱视频或照片，我们核实后会为您补发或退款；如为分包裹发货，第二件可能在运输中。")
+            return handoff("少件/空包需人工核实补发", "R5", answer=answer)
+
+        if issue == "damaged_wrong":
+            f16 = next((f for f in FAQ if f["id"] == "F16"), None)
+            answer = (pick_answer(f16, "质量问题怎么换") if f16
+                      else "请在 15 天内提供问题照片或视频，我们核实后为您换货；超期需转人工审批。")
+            return handoff("破损/错发需人工核实换货", "R5", answer=answer)
+
+        return handoff(f"包裹问题（{label}）需人工核实", "R5")
+
     # ① 槽位等待期间，明确要人工 / 高危词优先于槽位解析
     if pending and (reason := handoff_reason(text, trace, steps)):
         return handoff(reason, "R5")
 
-    # ② 待补充槽位
+    # ② 包裹问题澄清：等待用户选 没收到 / 签收没拿到 / 少件空包 / 破损错发
+    if pending == "issue_type":
+        if is_cancel(text):
+            clear_issue()
+            return done(answer="好的～您可以在「我的订单」页查看物流和售后入口，也可以随时回来找我。",
+                        quick_replies=["查物流", "我要退货", "转人工"])
+        issue = parse_issue_type(text)
+        if not issue and any(w in text for w in ("退货", "换货")):
+            # 用户想办别的事，不再卡在包裹澄清里
+            clear_issue()
+            pending = None
+        elif not issue:
+            attempts = int(ctx.get("issue_type_attempts", 0)) + 1
+            ctx["issue_type_attempts"] = attempts
+            if attempts >= 2:
+                return handoff("包裹问题类型不明确，需人工核实", "R5")
+            steps.append({"kind": "slot", "title": "仍在等包裹问题类型",
+                          "detail": "没听出是哪一种，再给一次选项"})
+            return done(ask="没太听明白，您是①还没收到 ②显示签收没拿到 ③少件/空包 ④破损/错发？",
+                        pending="issue_type", quick_replies=ISSUE_OPTIONS)
+        if issue:
+            ctx["issue_type"] = issue
+            ctx.pop("issue_type_attempts", None)
+            pending = None
+            steps.append({"kind": "slot", "title": f"问题类型 · {ISSUE_LABELS[issue]}",
+                          "detail": "按包裹异常策略进入对应分支"})
+
+    # ③ 待补充槽位
     if pending == "days":
         if is_cancel(text):
             trace.append("槽位 → 用户取消签收天数追问")
@@ -460,6 +603,7 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
             trace.append("槽位 → 用户取消订单号追问")
             steps.append({"kind": "slot", "title": "结束订单号追问",
                           "detail": "用户说「算了」，改为自助查询指引，不再纠缠"})
+            clear_issue()
             return done(answer=SELF_SERVICE, quick_replies=["查物流", "查退款", "我要退货"])
         order = find_order(parse_order_no(text))
         if order is None:
@@ -469,6 +613,7 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
                 trace.append("槽位 → 连续两次未识别订单号，结束追问")
                 steps.append({"kind": "slot", "title": "订单号未识别",
                               "detail": "连续两次没查到，给自助指引，避免死循环"})
+                clear_issue()
                 return done(answer="没有查到该订单，请核对订单号，或在「我的订单」页直接查看物流与售后进度。",
                             quick_replies=["我要退货", "什么时候发货"])
             trace.append("槽位 → 订单号未识别，再给一次机会")
@@ -476,7 +621,7 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
                           "detail": f"第 {attempts} 次没查到，请用户核对"})
             return done(ask="没有查到对应订单，请核对订单号（例如 DY20261206001）。",
                         pending="order_no",
-                        quick_replies=["DY20261206001", "DY20261128003", "算了"])
+                        quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
         hydrate_order(ctx, order)
         ctx["_order_loaded"] = order["order_no"]
         resumed_order = True
@@ -515,14 +660,34 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
     if reason := handoff_reason(text, trace, steps):
         return handoff(reason, rule["id"])
 
-    # ⑥ 订单查询缺订单号 → 追问一次
+    # ⑥ 包裹异常（WISMO）：先看订单状态，再决定直接答 / 澄清 / 收证转人工
+    issue = parse_issue_type(text) or ctx.get("issue_type")
+    want_help = (is_vague_order_issue(text) or bool(ctx.get("order_help"))
+                 or bool(ctx.get("issue_type")))
+    if issue and (order or is_order_issue_context(text) or ctx.get("order_help")
+                  or ctx.get("issue_type")):
+        return order_issue_branch(issue, order)
+    if want_help:
+        if order is None:
+            return ask_order_for_issue(issue if issue in ISSUE_LABELS else None)
+        if order.get("status") == "已签收":
+            ctx["issue_type_attempts"] = 0
+            ctx.pop("order_help", None)
+            steps.append({"kind": "slot", "title": "已签收 · 澄清包裹问题类型",
+                          "detail": "用 4 个选项区分没收到/签收没拿到/少件空包/破损错发"})
+            return done(ask="系统显示已签收。您是①还没收到 ②显示签收没拿到 ③少件/空包 ④破损/错发？",
+                        pending="issue_type", quick_replies=ISSUE_OPTIONS)
+        # 待发货 / 运输中：直接答物流或发货时效，不额外追问
+        return order_issue_branch("unreceived", order)
+
+    # ⑦ 订单查询缺订单号 → 追问一次
     if is_order_query(text) and not ctx.get("order_no") and not resumed_order:
         ctx.pop("order_attempts", None)
         trace.append("槽位 → 订单查询缺少订单号，先追问")
         steps.append({"kind": "slot", "title": "缺少槽位 · 订单号",
                       "detail": "物流/退款进度需要订单号，先追问一次"})
         return done(ask="请提供订单号（例如 DY20261206001），我帮您查物流和售后进度。",
-                    pending="order_no", quick_replies=["DY20261206001", "DY20261128003", "算了"])
+                    pending="order_no", quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
 
     # ⑦ 售后规则
     intent_text = "退货" if resumed_aftersale else text

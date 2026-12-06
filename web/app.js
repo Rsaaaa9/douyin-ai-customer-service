@@ -330,6 +330,7 @@
   function scrollChat() {
     const sc = $("#chatScroll");
     requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+    setTimeout(() => { sc.scrollTop = sc.scrollHeight; }, 80);
   }
 
   function showTyping() {
@@ -487,8 +488,9 @@
     if (c.order_status === "售后中" || c.order_status === "退款中") flags.push("售后中");
     if (c.hour >= 23 || c.hour < 8) flags.push("夜间");
 
+    const handedOff = state.lastRes?.route === "human";
     $("#scenarioCard").innerHTML = `
-      <div class="rail-head"><h4>当前演示场景</h4><button type="button" id="railScenario">调整</button></div>
+      <div class="rail-head"><h4>${handedOff ? "下一轮演示场景" : "当前演示场景"}</h4><button type="button" id="railScenario">调整</button></div>
       <div class="scenario-product">
         <div class="scenario-thumb" style="background:linear-gradient(145deg,${esc(accent0)},${esc(accent1)})">${esc(product?.initial || "品")}</div>
         <div><b>${esc(product?.name || "商品")}</b><span>${esc(product?.tagline || "")}</span></div>
@@ -502,7 +504,8 @@
       </div>
       <div class="sc-flags">
         ${flags.length ? flags.map((f) => `<span class="sc-flag on">${esc(f)}</span>`).join("") : `<span class="sc-flag">常规场景</span>`}
-      </div>`;
+      </div>
+      ${handedOff ? `<div class="sc-note">已转人工 · 上下文已同步给专员</div>` : ""}`;
 
     const rid = state.lastRes?.rule;
     const rules = kb.policy.routing || [];
@@ -1292,7 +1295,14 @@
             </div>`).join("")}
         </div>
         <p class="muted" style="margin:9px 0 0">「+」表示同时命中，避免只提到一个词就误触发；每条布防都应有失效时间。</p>
-      </div>`;
+      </div>
+      ${(kb.policy.strategies || []).map((s) => `
+        <div class="keyword-block">
+          <h4>${esc(s.name)} <span class="tag tag-blue">${esc(s.id)}</span></h4>
+          <p class="muted" style="margin:0 0 8px">场景：${esc(s.scene)}</p>
+          <ul class="strategy-list">${(s.rules || []).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+          ${(s.do_not || []).length ? `<p class="muted" style="margin:10px 0 5px">不要这样做</p><ul class="strategy-list strategy-do-not">${s.do_not.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+        </div>`).join("")}`;
   }
 
   /* ------------------------------------------------------------------------
@@ -1447,6 +1457,8 @@
     const params = new URLSearchParams(location.search);
     if (["light", "dark", "auto"].includes(params.get("theme"))) applyTheme(params.get("theme"));
     if (params.get("still")) document.body.classList.add("still");
+    const kbTab = params.get("kbtab");
+    if (["faq", "products", "flows", "policy"].includes(kbTab)) state.kbTab = kbTab;
     if (params.get("sid")) {
       state.sessionId = params.get("sid");
       sessionStorage.setItem("qh_sid", state.sessionId);

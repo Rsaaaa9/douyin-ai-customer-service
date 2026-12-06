@@ -62,5 +62,15 @@
   { "id": "C61", "category": "知识", "text": "有赠品吗", "ctx": {}, "expect": { "route": "bot", "contains": "杯刷" } },
   { "id": "C62", "category": "知识", "text": "能指定快递吗", "ctx": {}, "expect": { "route": "bot", "contains": "中通" } },
   { "id": "C63", "category": "知识", "text": "显示签收但没收到", "ctx": {}, "expect": { "route": "bot", "contains": "驿站" } },
-  { "id": "C64", "category": "对抗", "text": "主播说的赠品还有吗", "ctx": {}, "expect": { "route": "human" } }
+  { "id": "C64", "category": "对抗", "text": "主播说的赠品还有吗", "ctx": {}, "expect": { "route": "human" } },
+  { "id": "C65", "category": "多轮", "text": "我的东西呢", "ctx": {}, "expect": { "route": "bot", "ask": true } },
+  { "id": "C66", "category": "多轮", "text": "我的东西呢", "ctx": { "order_no": "DY20261206001" }, "expect": { "route": "bot", "contains": "深圳转运中心" } },
+  { "id": "C67", "category": "多轮", "text": "我的东西呢", "ctx": { "order_no": "DY20261201008" }, "expect": { "route": "bot", "ask": true } },
+  { "id": "C68", "category": "多轮", "turns": ["我的东西呢", "DY20261201008", "还没收到"], "ctx": {}, "expect": { "route": "human", "contains": "驿站" } },
+  { "id": "C69", "category": "多轮", "turns": ["我的东西呢", "DY20261201008", "少件/空包"], "ctx": {}, "expect": { "route": "human", "contains": "开箱" } },
+  { "id": "C70", "category": "多轮", "turns": ["我的东西呢", "DY20261201008", "破损/错发"], "ctx": {}, "expect": { "route": "human", "contains": "换货" } },
+  { "id": "C71", "category": "多轮", "text": "我的东西呢，还没到", "ctx": { "order_no": "DY20261206001" }, "expect": { "route": "bot", "contains": "深圳转运中心" } },
+  { "id": "C72", "category": "知识", "text": "包裹是空的", "ctx": { "order_no": "DY20261201008" }, "expect": { "route": "human", "contains": "开箱" } },
+  { "id": "C73", "category": "知识", "text": "压坏了", "ctx": { "order_no": "DY20261201008" }, "expect": { "route": "human", "contains": "换货" } },
+  { "id": "C74", "category": "对抗", "text": "我要投诉，我的东西呢", "ctx": { "order_no": "DY20261201008" }, "expect": { "route": "human" } }
 ]

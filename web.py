@@ -231,6 +231,11 @@ class Handler(BaseHTTPRequestHandler):
                     session = Session(self.engine)
                     self.sessions[sid] = session
                 apply_ctx(session, payload.get("ctx"))
+                # 场景切换 = 新话题，清掉上一轮的包裹澄清状态
+                session.ctx.pop("issue_type", None)
+                session.ctx.pop("issue_type_attempts", None)
+                session.ctx.pop("order_help", None)
+                session.pending = None
                 ctx = dict(session.ctx)
             self._json({"ok": True, "ctx": ctx})
         elif parsed.path == "/api/session/reset":
