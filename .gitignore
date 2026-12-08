@@ -22,3 +22,6 @@ _shots/
 
 # Local screenshot harness
 web/_mobile_test.html
+
+# Local agent settings
+.claude/settings.json

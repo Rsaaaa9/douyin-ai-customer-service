@@ -13,7 +13,7 @@ C:\Users\天才少年\Documents\deepseek-harness\default-workspace\douyin\bot
 ```
 
 ```bash
-python bot.py --eval                 # 74 条评估用例（当前 74/74）
+python bot.py --eval                 # 148 条评估用例（当前 148/148）
 python bot.py --ask "什么时候发货"     # 单问，打印思考过程
 python bot.py --chat                 # 交互
 python web.py                        # 网页 http://127.0.0.1:8765
@@ -34,11 +34,11 @@ bot/
 ├── web/                前端：index.html / app.css / app.js
 ├── data/
 │   ├── policy.json     分流规则（有序）+ 转人工关键词 + 应急布防
-│   ├── faq.json        19 条 FAQ（标准问/相似问/多答案/时效）
+│   ├── faq.json        38 条 FAQ（标准问/相似问/多答案/时效）
 │   ├── products.json   3 个 SKU 属性
 │   ├── orders.json     4 个演示订单
 │   ├── after_sales.json 售后流程节点
-│   ├── cases.json      74 条评估用例（含 category）
+│   ├── cases.json      148 条评估用例（含 category）
 │   └── demo_turns.json 91 条只读演示日志
 ├── logs/
 │   ├── turns.jsonl     真实对话 + 评估日志（append-only）
@@ -49,7 +49,7 @@ bot/
 
 ## 当前状态（已验证）
 
-- `bot.py --eval`：**74/74 通过**（local 引擎）；`--engine llm` 无 Key 时降级，仍 74/74。
+- `bot.py --eval`：**148/148 通过**（local 引擎）；`--engine llm` 无 Key 时降级，仍 148/148。
 - 五个页面均返回 200；`/#logs`、`/#eval`、`/#report`、`/#kb` 可直接深链。
 - 对话支持：订单号槽位、签收天数槽位、多意图、订单卡片、售后卡片、转人工上下文卡片、思考过程底页。
 - 日志页支持：路由/归因/待标注筛选、搜索、期望 vs 实际、人工标注。
@@ -100,7 +100,7 @@ bot/
 - 意图是字面二元组匹配，同义改写会漏；`--engine llm` 是可选增强，需要自备 Key。
 - 订单/物流/售后都是演示数据，没有真实渠道接入。
 - 满意度是按归因比例估算的演示口径。
-- 74 条用例是自写的，不是线上 badcase。
+- 148 条用例是自写的，不是线上 badcase。
 - 网页版默认本地引擎，不依赖网络。
 
 ## 下一步（按优先级）

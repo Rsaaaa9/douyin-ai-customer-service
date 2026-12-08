@@ -265,6 +265,9 @@ def aftersale(text: str, ctx: dict, trace: list[str], steps: list[dict]) -> str 
     # 仅退款不是"退货"：不要因为"要退"两个字就追问签收天数
     if "退款" in text and not any(w in text for w in ("退货", "退换", "退货退款", "退款退货")):
         return None
+    # 退货物流方式 / 价保不是"申请退货"，交给 FAQ 回答，不追问签收天数
+    if any(w in text for w in ("怎么寄回", "上门取件", "寄回方式", "退货寄回", "退差价", "价保", "补差价")):
+        return None
     if not any(w in text for w in ("退货", "退换", "想退", "要退", "能退", "可以退", "换货", "退掉")):
         return None
     if "定制" in text and ctx.get("product_type") != "custom":
