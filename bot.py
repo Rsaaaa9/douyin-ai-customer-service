@@ -268,6 +268,19 @@ def aftersale(text: str, ctx: dict, trace: list[str], steps: list[dict]) -> str 
     # 退货物流方式 / 价保不是"申请退货"，交给 FAQ 回答，不追问签收天数
     if any(w in text for w in ("怎么寄回", "上门取件", "寄回方式", "退货寄回", "退差价", "价保", "补差价")):
         return None
+    # 政策/流程类问题（退货地址、运费、多久退款、吊牌、拆封等）交给 FAQ；
+    # 只有明确的"我要退货/我想退货"等强请求才进入退货槽位。
+    info_words = ("包装", "地址", "快递", "多久", "什么时候", "预约", "重新下单",
+                  "差价", "凭证", "吊牌", "拆封", "洗过", "二次销售", "扣款",
+                  "积分", "赠品", "部分退款", "退款失", "退款金额", "退款到",
+                  "退款账户", "原路", "银行卡", "支付宝", "微信", "价保", "保修",
+                  "维修", "售后中", "平台", "取消售后", "超时", "规则", "政策",
+                  "哪天", "没有货", "无货", "生鲜", "贴身", "化妆", "食品",
+                  "超过7天", "超过 7 天")
+    strong_requests = ("我要退货", "我想退货", "申请退货", "我要换货", "我想换货",
+                       "我要退", "想退", "退掉", "退货退款", "退换")
+    if any(w in text for w in info_words) and not any(w in text for w in strong_requests):
+        return None
     if not any(w in text for w in ("退货", "退换", "想退", "要退", "能退", "可以退", "换货", "退掉")):
         return None
     if "定制" in text and ctx.get("product_type") != "custom":
@@ -438,8 +451,141 @@ def build_summary(ctx: dict, text: str, reason: str) -> list[str]:
     return summary
 
 
-def respond(text: str, ctx: dict | None = None, pending: str | None = None,
-            now: datetime | None = None, engine=None) -> dict:
+
+# ============================================================================
+# 场景风格层：同一套事实与政策，按场景切换语气
+# ============================================================================
+
+SCENE_META = {
+    "presale": {"label": "售前咨询", "note": "热情、主动推荐、给选项"},
+    "aftersale": {"label": "售后处理", "note": "克制、只陈述政策、不承诺"},
+    "complaint": {"label": "投诉安抚", "note": "共情、先接情绪再讲流程"},
+    "shipping": {"label": "催发货", "note": "简洁、给确定时间、不解释太多"},
+    "smalltalk": {"label": "闲聊/挽回", "note": "轻松、有记忆点"},
+    "general": {"label": "通用", "note": "按知识库回答"},
+}
+
+AFTERSALE_FIDS = {
+    "F05", "F06", "F11", "F12", "F13", "F16", "F29", "F32", "F33",
+    "F34", "F35", "F36", "F37", "F38",
+}
+SHIPPING_FIDS = {"F01", "F26", "F27"}
+PRESALE_FIDS = {"F09", "F10", "F15", "F17", "F28", "F30", "F31"}
+
+
+def detect_scene(text: str, ctx: dict, res: dict) -> str:
+    """从文本、上下文和引擎结果判断当前场景。"""
+    t = (text or "").strip()
+    fid = (res.get("intent") or {}).get("id")
+
+    if any(k in t for k in HANDOFF_KEYWORDS) or any(
+        w in t for w in ("投诉", "曝光", "差评", "假货", "赔偿", "起诉", "举报",
+                         "12315", "工商", "律师", "转人工", "人工客服", "真人", "找人工")
+    ):
+        return "complaint"
+    if "主播" in t and any(w in t for w in ("说", "送", "承诺", "答应", "保证", "赠")):
+        return "complaint"
+
+    if fid in AFTERSALE_FIDS or any(
+        w in t for w in ("退货", "退款", "换货", "售后", "少件", "空包", "破损",
+                         "错发", "显示签收", "签收没收到", "我的东西", "我的快递",
+                         "我的包裹", "我的货", "我的订单", "退款进度", "价保",
+                         "运费险", "补发", "维修", "保修")
+    ):
+        return "aftersale"
+
+    if fid in SHIPPING_FIDS or any(
+        w in t for w in ("催发货", "催一下", "还没发货", "怎么还不发", "超时未发",
+                         "今天能发", "什么时候发货", "多久发货", "预售")
+    ):
+        return "shipping"
+
+    if fid in PRESALE_FIDS or any(
+        w in t for w in ("有货", "库存", "补货", "尺码", "材质", "颜色", "优惠",
+                         "便宜", "赠品", "正品", "色差", "适合", "容量", "重量",
+                         "保温", "杯盖", "洗碗机", "充电", "续航", "功率", "噪音")
+    ):
+        return "presale"
+
+    if any(w in t for w in ("在吗", "你好", "您好", "谢谢", "感谢", "好的", "收到",
+                             "我再想想", "再考虑", "太贵了", "先不买", "下次再说", "再看看")):
+        return "smalltalk"
+
+    return "general"
+
+
+def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
+    """给回答加场景语气，但不改变事实、路由和转人工判断。"""
+    previous_scene = ctx.get("scene")
+    scene = detect_scene(text, ctx, res)
+    # 多轮里最后一轮常常只是订单号/天数/“算了”；沿用上一轮场景，别把售后聊成通用
+    slot_like = bool(re.fullmatch(
+        r"(?i)dy\d{8,}|\d{10,}|\d+\s*天|不知道|算了|不用了|不查了|取消",
+        (text or "").strip(),
+    ))
+    if slot_like and previous_scene in SCENE_META:
+        scene = previous_scene
+    ctx["scene"] = scene
+    meta = SCENE_META[scene]
+    res["scene"] = scene
+    res["scene_label"] = meta["label"]
+    res["style_note"] = meta["note"]
+    res.setdefault("steps", []).append({
+        "kind": "scene",
+        "title": f"场景风格 · {meta['label']}",
+        "detail": meta["note"],
+    })
+    res.setdefault("trace", []).append(f"场景风格 → {meta['label']}（{meta['note']}）")
+
+    answer = res.get("answer")
+    route = res.get("route")
+
+    if scene == "presale" and answer:
+        res["answer"] = (
+            f"这款我建议您先看使用场景～{answer} "
+            "您更在意价格、颜值还是实用性？我可以帮您挑。"
+        )
+    elif scene == "aftersale":
+        if answer:
+            res["answer"] = (
+                f"我按平台规则为您说明：{answer} "
+                "是否可退/可换以订单页和人工核实为准，我不做额外承诺。"
+            )
+        elif route == "human":
+            res["answer"] = "我按平台规则为您说明，涉及金额/超期的情况我帮您转人工核实，您不用重复描述。"
+    elif scene == "complaint":
+        if route == "human":
+            res["answer"] = "非常理解您的心情，先给您添麻烦了。我马上帮您转接专员，您不用再重复描述。"
+        elif answer:
+            res["answer"] = f"{answer} 我理解您的心情，如果还有问题我帮您转人工。"
+    elif scene == "shipping":
+        if answer and "\n\n" in answer:
+            res["answer"] = f"收到，我帮您催。{answer}"
+        elif answer and "48 小时" in answer:
+            res["answer"] = "收到，已记录催发。今天 18:00 前给您一次明确回复；正常 48 小时内发出。"
+        elif answer and "5-7 天" in answer:
+            res["answer"] = "收到，已记录。预售款按页面标注的 5-7 天发出；今天 18:00 前再帮您确认一次仓库进度。"
+        elif answer:
+            res["answer"] = f"收到，我帮您催。{answer}"
+        elif route == "human":
+            res["answer"] = "收到，已记录。今天 18:00 前给您一次明确回复，我帮您转专员跟进。"
+    elif scene == "smalltalk" and answer:
+        product = PRODUCT_BY_SKU.get(ctx.get("sku"))
+        name = product["name"] if product else "刚才看的商品"
+        if "不客气" in answer:
+            tail = f"我把{name}的要点再发您一份？" if product else "我把刚才那款的要点再发您一份？"
+            res["answer"] = f"{answer} 需要的话，{tail}"
+        elif "在的" in answer:
+            if product:
+                res["answer"] = f"{answer} 上次您看的是{name}，这次想继续看这款吗？"
+            else:
+                res["answer"] = f"{answer} 这次想继续看刚才那款，还是换个方向？"
+
+    return res
+
+
+def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None,
+                  now: datetime | None = None, engine=None) -> dict:
     ctx = dict(ctx or {})
     now = now or datetime.now()
     ctx.setdefault("hour", now.hour)
@@ -713,6 +859,15 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
         cards.append(card)
         return done(answer=answer, rule=rule["id"], quick_replies=["退款进度", "我要退货", "转人工"])
 
+    # ⑫ 流失挽回：轻松、有记忆点
+    if any(w in text for w in ("我再想想", "再考虑", "太贵了", "先不买", "下次再说", "再看看")):
+        product = PRODUCT_BY_SKU.get(ctx.get("sku"))
+        name = product["name"] if product else "这款"
+        return done(
+            answer=f"没关系～{name}我先帮您记着。您更在意价格还是使用场景？我给您留一个更合适的选择。",
+            rule=rule["id"], quick_replies=["给我推荐", "有优惠吗", "转人工"],
+        )
+
     # ⑨ 多意图：先答主问题，再答第二个
     parts = [p.strip(" ？?。") for p in re.split(r"[，,。；;]|顺便|另外|还有|再问", text) if p.strip()]
     if len(parts) >= 2:
@@ -771,6 +926,13 @@ def respond(text: str, ctx: dict | None = None, pending: str | None = None,
 # 会话
 # ============================================================================
 
+def respond(text: str, ctx: dict | None = None, pending: str | None = None,
+            now: datetime | None = None, engine=None) -> dict:
+    """对外入口：核心引擎 + 场景语气层。"""
+    res = _respond_core(text, ctx, pending, now, engine)
+    return apply_scene_style(res, text, res.get("ctx", ctx or {}))
+
+
 class Session:
     def __init__(self, engine=None):
         self.ctx: dict = {}
@@ -821,6 +983,14 @@ def evaluate(engine=None, persist: bool = True) -> dict:
             if missing:
                 ok = False
                 detail = "答案缺「" + "、".join(missing) + "」"
+        if ok and c["expect"].get("rule"):
+            if res.get("rule") != c["expect"]["rule"]:
+                ok = False
+                detail = f"分流应为 {c['expect']['rule']}，实际 {res.get('rule')}"
+        if ok and c["expect"].get("scene"):
+            if res.get("scene") != c["expect"]["scene"]:
+                ok = False
+                detail = f"场景应为 {c['expect']['scene']}，实际 {res.get('scene')}"
         actual = res.get("answer") or (("追问：" + res["ask"]) if res.get("ask") else "（转人工）")
         if not ok:
             detail = detail or f"应为 {c['expect']['route']}，实际 {res['route']}"
@@ -830,6 +1000,7 @@ def evaluate(engine=None, persist: bool = True) -> dict:
             "id": c["id"], "category": c.get("category", "未分类"),
             "text": " / ".join(turns), "passed": bool(ok), "detail": detail,
             "expected": c["expect"], "actual": actual[:120], "route": res["route"],
+            "rule": res.get("rule"), "scene": res.get("scene"),
         })
         if persist:
             store.append(f"eval:{c['id']}", " / ".join(turns), res,

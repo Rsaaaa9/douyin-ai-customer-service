@@ -2069,3 +2069,6 @@ body.still .chat-scroll { scroll-behavior: auto !important; }
   .page { display: block !important; page-break-after: always; }
   body { overflow: visible; }
 }
+
+/* Screenshot helper: tall chat for scene demos */
+body.tall .chat-card { height: 1100px; min-height: 1100px; }

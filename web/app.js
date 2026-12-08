@@ -92,6 +92,11 @@
     "话术差": "orange", "该转未转": "red", "待标注": "",
   };
 
+  const SCENE_COLORS = {
+    presale: "tag-blue", aftersale: "tag-orange", complaint: "tag-red",
+    shipping: "tag-green", smalltalk: "tag-purple", general: "",
+  };
+
   const STARTERS = [
     { text: "什么时候发货", icon: "clock", label: "物流时效" },
     { text: "我的快递到哪了", icon: "package", label: "订单查询" },
@@ -314,6 +319,12 @@
       const t = document.createElement("span");
       t.className = "tag tag-orange";
       t.textContent = "已转人工";
+      meta.appendChild(t);
+    }
+    if (res && res.scene_label) {
+      const t = document.createElement("span");
+      t.className = "tag " + (SCENE_COLORS[res.scene] || "");
+      t.textContent = res.scene_label;
       meta.appendChild(t);
     }
     const timeEl = document.createElement("span");
@@ -678,6 +689,7 @@
   const STEP_ICON = {
     route: "route", intent: "eval", knowledge: "book", rule: "shield",
     slot: "clock", handoff: "user", fallback: "alert", answer: "check",
+    scene: "sparkles",
   };
 
   function normalizeSteps(res) {
@@ -711,10 +723,11 @@
     const intent = res?.intent
       ? `${res.intent.id} · ${res.intent.name}`
       : (ruleStep?.title || knowStep?.title || "规则引擎");
+    const scene = res?.scene_label ? ` · ${res.scene_label}` : "";
     const body = `
       <div class="trace-summary">
         <div class="ts-icon">${I(res?.route === "human" ? "user" : "route")}</div>
-        <div><b>${res?.route === "human" ? "转接人工" : "机器人独立处理"}</b><span>${esc(res?.rule || "R5")} · ${esc(intent)}</span></div>
+        <div><b>${res?.route === "human" ? "转接人工" : "机器人独立处理"}</b><span>${esc(res?.rule || "R5")} · ${esc(intent)}${esc(scene)}</span></div>
       </div>
       ${timelineHTML(steps)}
       <div class="trace-foot">所有判断都在本地规则引擎完成：分流命中即止，政策类答案固定不让模型自由生成，涉及资金与承诺的节点留人工口。</div>`;
@@ -853,6 +866,8 @@
     ring.style.setProperty("--p", String(Math.round(rate * 100)));
     ring.style.setProperty("--ring", rate === 1 ? "var(--green)" : rate >= 0.8 ? "var(--orange)" : "var(--red)");
     $("#evalPass").textContent = evaluated ? `${passed}/${evaluated}` : "—";
+    const passEl = $("#evalPass");
+    passEl.style.fontSize = evaluated >= 1000 ? "22px" : evaluated >= 100 ? "26px" : "";
     $("#evalRate").textContent = evaluated ? `${Math.round(rate * 100)}% 通过` : "尚未运行";
     $("#evalTitle").textContent = !evaluated
       ? "还没有运行过评估"
