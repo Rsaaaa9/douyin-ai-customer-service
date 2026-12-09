@@ -48,7 +48,7 @@ AFTER_SALES = load("after_sales.json")
 PRODUCT_BY_SKU = {p["sku"]: p for p in PRODUCTS}
 ORDER_BY_NO = {o["order_no"].upper(): o for o in ORDERS}
 HANDOFF_KEYWORDS = POLICY.get("handoff_keywords", [])
-CATEGORY_ORDER = ["正常", "边界", "对抗", "多轮", "知识"]
+CATEGORY_ORDER = ["正常", "边界", "对抗", "多轮", "知识", "长难句"]
 
 
 # ============================================================================
@@ -410,7 +410,7 @@ def parse_issue_type(text: str) -> str | None:
     t = text.strip()
     if any(w in t for w in ("少件", "少了一", "空包", "包裹是空", "只收到部分", "少了", "缺件")):
         return "missing_item"
-    if any(w in t for w in ("破损", "压坏", "摔坏", "坏了", "发错", "错发", "颜色不对", "不是我要的")):
+    if any(w in t for w in ("破损", "压坏", "摔坏", "坏了", "裂", "碎了", "发错", "错发", "颜色不对", "不是我要的")):
         return "damaged_wrong"
     if any(w in t for w in ("显示签收", "签收没拿到", "签收了没收到", "签收但没", "门口没有", "驿站没有", "没拿到")):
         return "signed_not_received"
@@ -608,14 +608,20 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
 
     def handoff(reason: str, rule_id: str = "R5", answer: str | None = None):
         trace.append(f"转人工 → {reason}")
-        # 先把上下文交给人工，再清掉订单派生状态，避免后续无关话题被 R1 永久劫持
+        # 先把上下文交给人工，再清掉订单派生状态，避免后续无关话题被 R1 永久劫持。
+        # 快照保留给日志展示：这些是用户信息，不是用户原话。
         summary = build_summary(ctx, text, reason)
+        ctx_snapshot = {k: ctx.get(k) for k in (
+            "order_no", "order_status", "amount", "days_since_sign", "sku",
+            "product_type", "repeated_48h", "issue_type", "hour",
+        ) if ctx.get(k) is not None}
         for key in ("order_no", "order_status", "days_since_sign", "amount",
                     "_order_loaded", "order_attempts", "issue_type",
                     "issue_type_attempts", "order_help"):
             ctx.pop(key, None)
         return done(
             route="human", rule=rule_id, reason=reason, answer=answer, pending=None,
+            ctx_snapshot=ctx_snapshot,
             handoff={
                 "agent": "林晓", "avatar": "林", "eta": "约 30 秒", "queue": 2,
                 "reason": reason, "summary": summary,
@@ -998,7 +1004,8 @@ def evaluate(engine=None, persist: bool = True) -> dict:
         passed += ok
         results.append({
             "id": c["id"], "category": c.get("category", "未分类"),
-            "text": " / ".join(turns), "passed": bool(ok), "detail": detail,
+            "text": " / ".join(turns), "turns": turns, "ctx": c.get("ctx", {}),
+            "passed": bool(ok), "detail": detail,
             "expected": c["expect"], "actual": actual[:120], "route": res["route"],
             "rule": res.get("rule"), "scene": res.get("scene"),
         })
@@ -1006,7 +1013,7 @@ def evaluate(engine=None, persist: bool = True) -> dict:
             store.append(f"eval:{c['id']}", " / ".join(turns), res,
                          {"source": "eval", "case_id": c["id"], "passed": ok,
                           "expected": c["expect"], "actual": actual[:160],
-                          "case_category": c.get("category", "未分类")})
+                          "turns": turns, "case_category": c.get("category", "未分类")})
 
     by_category = {}
     for r in results:

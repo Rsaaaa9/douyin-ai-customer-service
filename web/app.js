@@ -82,14 +82,22 @@
   const PAGE_META = {
     chat: { title: "对话", sub: "分流 · 意图 · 知识 · 多轮 · 兜底" },
     logs: { title: "会话日志", sub: "分层抽样 · 五类归因 · 思考过程" },
-    eval: { title: "效果评估", sub: "正常 / 边界 / 对抗 / 多轮 / 知识" },
+    eval: { title: "效果评估", sub: "正常 / 边界 / 对抗 / 多轮 / 知识 / 长难句" },
     report: { title: "数据周报", sub: "量 · 质 · 体验 · 钱" },
     kb: { title: "知识库", sub: "FAQ · 商品属性 · 售后流程 · 分流规则" },
   };
 
   const CAT_COLORS = {
     "正常": "green", "知识缺": "orange", "知识过期": "red", "意图错": "purple",
-    "话术差": "orange", "该转未转": "red", "待标注": "",
+    "话术差": "orange", "该转未转": "red", "待标注": "", "长难句": "purple",
+  };
+
+  const ISSUE_LABELS = {
+    unreceived: "还没收到",
+    signed_not_received: "显示签收没拿到",
+    missing_item: "少件/空包",
+    damaged_wrong: "破损/错发",
+    refund_progress: "退款进度",
   };
 
   const SCENE_COLORS = {
@@ -800,6 +808,59 @@
     });
   }
 
+
+  function slotKind(t) {
+    const s = String(t || "").trim();
+    if (/^DY\d{8,}$/i.test(s)) return "订单号";
+    if (/^\d{10,}$/.test(s)) return "订单号";
+    if (/^\d+\s*天$/.test(s)) return "签收天数";
+    if (/^(还没收到|显示签收没拿到|少件\/空包|破损\/错发)$/.test(s)) return "包裹问题";
+    return "";
+  }
+
+  function userWordsHTML(r) {
+    const turns = (Array.isArray(r.turns) && r.turns.length) ? r.turns : [r.text || "—"];
+    const spoken = turns.map((t, i) => ({ t, i })).filter((x) => !slotKind(x.t));
+    if (!spoken.length) {
+      return `<div class="detail-block"><h4>用户说了什么</h4><div class="detail-quote">（本轮只提供了订单号/选项，没有文字诉求）</div></div>`;
+    }
+    const body = spoken.map((x) => `
+      <div class="detail-quote user">${turns.length > 1 ? `<span class="turn-idx">第 ${x.i + 1} 轮</span>` : ""}${esc(x.t)}</div>`).join("");
+    return `<div class="detail-block"><h4>用户说了什么</h4><div class="turn-list">${body}</div></div>`;
+  }
+
+  function knownInfoHTML(r) {
+    const c = r.ctx_snapshot || r.ctx || {};
+    const turns = (Array.isArray(r.turns) && r.turns.length) ? r.turns : [r.text || ""];
+    const slotItems = turns
+      .map((t) => [slotKind(t), String(t || "").trim()])
+      .filter(([kind, value]) => kind && value);
+    const slotLabels = new Set(slotItems.map(([kind]) => kind));
+    const items = slotItems.slice();
+    const add = (label, value, dedupe = false) => {
+      if (value == null || value === "") return;
+      if (dedupe && slotLabels.has(label)) return;
+      items.push([label, String(value)]);
+    };
+    add("订单号", c.order_no, true);
+    add("订单状态", c.order_status);
+    add("订单金额", c.amount != null ? `¥${c.amount}` : "");
+    add("签收天数", c.days_since_sign != null ? `${c.days_since_sign} 天` : "", true);
+    if (c.sku) {
+      const product = state.knowledge?.products?.find((p) => p.sku === c.sku);
+      add("商品", product ? product.name : c.sku);
+    }
+    if (c.product_type === "custom") add("商品类型", "定制");
+    if (c.repeated_48h) add("进线标签", "48 小时内重复");
+    if (c.hour != null && (c.hour >= 23 || c.hour < 8)) add("时段", `夜间 ${String(c.hour).padStart(2, "0")}:00`);
+    if (c.issue_type) add("包裹问题", ISSUE_LABELS[c.issue_type] || c.issue_type, true);
+    if (!items.length) return "";
+    return `<div class="detail-block"><h4>已知信息（系统带入，非用户原话）</h4>
+      <div class="info-note">订单号、签收天数、订单状态等来自订单或场景面板，也可能是单独填写的字段，不是这句话里的内容。</div>
+      <div class="detail-grid">${items.map(([k, v]) => `<div class="detail-item"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>
+    </div>`;
+  }
+
   function openLogDetail(r) {
     if (!r) return;
     const steps = normalizeSteps(r);
@@ -813,7 +874,8 @@
         <div class="detail-item"><span>路由</span><b>${esc(r.route || "—")} · ${esc(r.rule || "—")}</b></div>
         <div class="detail-item"><span>归因</span><b>${esc(r.category || "待标注")}${r.labeled ? " · 已人工标注" : ""}</b></div>
       </div>
-      <div class="detail-block"><h4>用户说了什么</h4><div class="detail-quote user">${esc(r.text || "—")}</div></div>
+      ${userWordsHTML(r)}
+      ${knownInfoHTML(r)}
       ${r.answer ? `<div class="detail-block"><h4>机器人回复</h4><div class="detail-quote">${esc(r.answer)}</div></div>` : ""}
       ${r.reason ? `<div class="detail-block"><h4>转人工原因</h4><div class="detail-quote human">${esc(r.reason)}</div></div>` : ""}
       ${expectedText ? `<div class="detail-block"><h4>期望 vs 实际</h4><div class="compare"><div><span>期望</span><b>${esc(expectedText)}</b></div><div><span>实际</span><b>${esc(r.actual || r.answer || r.route || "—")}</b></div></div></div>` : ""}
@@ -877,7 +939,7 @@
     $("#evalDesc").textContent = !evaluated
       ? "点击「重新运行」跑一遍固定用例。失败用例会自动写入会话日志的待标注队列。"
       : failed === 0
-        ? "正常、边界、对抗、多轮、知识五类全部通过。每次改动后都应重跑，防止修 A 坏 B。"
+        ? "正常、边界、对抗、多轮、知识、长难句六类全部通过。每次改动后都应重跑，防止修 A 坏 B。"
         : "失败用例已进入会话日志「待标注」，可在日志页查看期望 vs 实际并人工归因。";
     $("#evalFacts").innerHTML = `
       <span class="eval-fact">引擎 <b>${esc(data.engine || "local")}</b></span>
@@ -935,7 +997,8 @@
         <div class="detail-item"><span>期望路由</span><b>${esc(r.expected?.route || "—")}</b></div>
         <div class="detail-item"><span>实际路由</span><b>${esc(r.route || "—")}</b></div>
       </div>
-      <div class="detail-block"><h4>用户输入</h4><div class="detail-quote user">${esc(r.text)}</div></div>
+      ${userWordsHTML(r)}
+      ${knownInfoHTML(r)}
       <div class="detail-block"><h4>期望 vs 实际</h4>
         <div class="compare">
           <div><span>期望</span><b>${esc(JSON.stringify(r.expected || {}))}</b></div>

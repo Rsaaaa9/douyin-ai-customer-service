@@ -1827,6 +1827,9 @@ body[data-page="chat"] .page-wrap { overflow: hidden; }
 .detail-quote { padding: 12px 13px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--separator); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; }
 .detail-quote.user { background: var(--blue-soft); border-color: transparent; }
 .detail-quote.human { background: var(--orange-soft); border-color: transparent; }
+.turn-list { display: flex; flex-direction: column; gap: 6px; }
+.turn-idx { display: block; font-size: 9.5px; color: var(--label-data); margin-bottom: 2px; }
+.info-note { margin: -2px 0 8px; font-size: 11px; line-height: 1.5; color: var(--label-data); }
 .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .compare > div { padding: 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--separator); }
 .compare span { display: block; font-size: 10.5px; color: var(--label-data); margin-bottom: 3px; }

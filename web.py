@@ -162,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = int(q.get("limit", ["250"])[0])
             except (TypeError, ValueError):
                 limit = 250
-            limit = max(1, min(limit, 1000))
+            limit = max(1, min(limit, 2500))
             rows = store.load_turns(limit=limit, include_demo=True)
             if q.get("route"):
                 rows = [r for r in rows if r.get("route") == q["route"][0]]
@@ -221,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
                 apply_ctx(session, payload.get("ctx"))
                 res = session.ask(text)
             with self.io_lock:
-                store.append(sid, text, res)
+                store.append(sid, text, res, {"turns": [text]})
             self._json(res)
         elif parsed.path == "/api/session/ctx":
             sid = payload.get("session_id") or "default"

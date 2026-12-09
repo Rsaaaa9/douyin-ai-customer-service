@@ -4,7 +4,7 @@
 
 ## 一句话
 
-一个**零依赖、可离线、可直接演示**的抖音电商客服 AI 作品集：分流 → 意图 → 知识 → 多轮槽位 → 售后规则 → 转人工 → 日志归因 → 评估 → 周报，全部串在一个 iOS 风格的单页工作台里。
+一个**零依赖、可离线、可直接演示**的抖音电商客服 AI 演示项目：分流 → 意图 → 知识 → 多轮槽位 → 售后规则 → 转人工 → 日志归因 → 评估 → 周报，全部串在一个 iOS 风格的单页工作台里。
 
 ## 位置与运行
 
@@ -13,7 +13,7 @@ C:\Users\天才少年\Documents\deepseek-harness\default-workspace\douyin\bot
 ```
 
 ```bash
-python bot.py --eval                 # 1000 条评估用例（当前 1000/1000）
+python bot.py --eval                 # 1200 条评估用例（当前 1200/1200）
 python bot.py --ask "什么时候发货"     # 单问，打印思考过程
 python bot.py --chat                 # 交互
 python web.py                        # 网页 http://127.0.0.1:8765
@@ -36,9 +36,9 @@ bot/
 │   ├── policy.json     分流规则（有序）+ 转人工关键词 + 应急布防
 │   ├── faq.json        200 条 FAQ（标准问/相似问/多答案/时效）
 │   ├── products.json   3 个 SKU 属性
-│   ├── orders.json     4 个演示订单
+│   ├── orders.json     5 个演示订单
 │   ├── after_sales.json 售后流程节点
-│   ├── cases.json      1000 条评估用例（含 category）
+│   ├── cases.json      1200 条评估用例（含 category）
 │   └── demo_turns.json 91 条只读演示日志
 ├── logs/
 │   ├── turns.jsonl     真实对话 + 评估日志（append-only）
@@ -49,7 +49,7 @@ bot/
 
 ## 当前状态（已验证）
 
-- `bot.py --eval`：**1000/1000 通过**（local 引擎）；`--engine llm` 无 Key 时降级，仍 1000/1000。
+- `bot.py --eval`：**1200/1200 通过**（local 引擎）；`--engine llm` 无 Key 时降级，仍 1200/1200。
 - 五个页面均返回 200；`/#logs`、`/#eval`、`/#report`、`/#kb` 可直接深链。
 - 对话支持：订单号槽位、签收天数槽位、多意图、订单卡片、售后卡片、转人工上下文卡片、思考过程底页。
 - 日志页支持：路由/归因/待标注筛选、搜索、期望 vs 实际、人工标注。
@@ -59,6 +59,7 @@ bot/
 - 转人工后会清空订单派生状态（订单号/状态/金额/签收天数），避免下一轮无关话题继续命中 R1；寒暄与道谢礼貌收尾，不占用人工。
 - 包裹异常（WISMO）：已签收才用 4 选项澄清；少件/空包/破损/签收未收到只收证转人工；售后中/投诉直接转。
 - 场景风格层：售前/售后/投诉/催发货/闲聊五种语气；聊天页显示场景标签，多轮槽位会沿用上一轮场景。
+- 长难句：新增 200 条（C1001–C1200），专门压测 R1–R5 的优先级冲突；当前六类 1200/1200。
 
 ## 关键设计（改动前先理解）
 
@@ -73,6 +74,8 @@ bot/
 9. **归因两道**：程序只自动判"知识过期 / 兜底未识别 / 该转未转 / 正常"，其余"待标注"，人工标注覆盖自动判断。
 10. **评估也落库**：失败用例自动进"待标注"，带 expected 与 actual。
 11. **场景风格层**：`detect_scene()` + `apply_scene_style()` 只包装回答，不改路由/政策/转人工；售前热情给选项、售后克制不承诺、投诉先共情、催发货给确定的流程时间、闲聊留记忆点。多轮最后只是订单号/天数/「算了」时沿用上一轮场景。
+12. **长难句优先级**：200 条用例把多个诉求塞进一句，断言 `rule`；冲突顺序固定为 R1 → R2 → R3 → R4 → R5，夜间 R3 优先于高客单 R4。
+13. **日志区分原话与信息**：`handoff` 会清空派生上下文，但会留下 `ctx_snapshot` 给日志展示；日志详情只把用户真正输入的句子放进「用户说了什么」，订单号/签收天数/订单状态放进「已知信息（系统带入）」。
 
 ## 数据格式
 
@@ -81,7 +84,7 @@ bot/
 - `after_sales.json`：`flows[] = {id, name, trigger, tags[], nodes[{type, title, detail, yes?, no?, result?}]}`（含 AS4 包裹异常）
 - `products.json`：`{sku, name, type, price, attrs{}, highlights[], accent[], initial}`
 - `orders.json`：`{order_no, sku, item, amount, status, signed_days, logistics[], eta, refund}`
-- `cases.json`：`{id, category, text|turns[], ctx{}, expect:{route, contains?, contains_all?, ask?, rule?, scene?}}`（当前 1000 条）
+- `cases.json`：`{id, category, text|turns[], ctx{}, expect:{route, contains?, contains_all?, ask?, rule?, scene?}}`（当前 1200 条）
 
 ## 前端 API
 
@@ -102,7 +105,7 @@ bot/
 - 意图是字面二元组匹配，同义改写会漏；`--engine llm` 是可选增强，需要自备 Key。
 - 订单/物流/售后都是演示数据，没有真实渠道接入。
 - 满意度是按归因比例估算的演示口径。
-- 1000 条用例是自写的，不是线上 badcase。
+- 1200 条用例是自写的，不是线上 badcase。
 - 网页版默认本地引擎，不依赖网络。
 
 ## 下一步（按优先级）

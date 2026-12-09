@@ -75,6 +75,8 @@ def append(session: str, text: str, res: dict, extra: dict | None = None) -> dic
         "trace": res.get("trace", []),
         "ctx": res.get("ctx", {}),
     }
+    if res.get("ctx_snapshot"):
+        rec["ctx_snapshot"] = res["ctx_snapshot"]
     if extra:
         rec.update({k: v for k, v in extra.items() if k not in rec})
     cat, why = auto_category(rec)
@@ -218,6 +220,8 @@ def latest_eval() -> dict:
             "id": c["id"],
             "category": c.get("category", "未分类"),
             "text": " / ".join(c.get("turns") or [c.get("text", "")]),
+            "turns": c.get("turns") or [c.get("text", "")],
+            "ctx": c.get("ctx", {}),
             "expected": c.get("expect", {}),
             "passed": None if r is None else bool(r.get("passed")),
             "actual": (r or {}).get("actual") or ((r or {}).get("answer") or ""),
@@ -232,7 +236,7 @@ def latest_eval() -> dict:
         b["total"] += 1
         b["passed"] += int(r["passed"])
     cat_rows = []
-    for key in ["正常", "边界", "对抗", "多轮", "知识"] + sorted(k for k in cats if k not in ["正常", "边界", "对抗", "多轮", "知识"]):
+    for key in ["正常", "边界", "对抗", "多轮", "知识", "长难句"] + sorted(k for k in cats if k not in ["正常", "边界", "对抗", "多轮", "知识", "长难句"]):
         if key in cats:
             b = cats[key]
             cat_rows.append({"key": key, "total": b["total"], "passed": b["passed"],

@@ -25,3 +25,11 @@ web/_mobile_test.html
 
 # Local agent settings
 .claude/settings.json
+
+# Personal career material (keep local, not on GitHub)
+PROJECT_EXPERIENCE.md
+项目经历_*.docx
+
+# Launcher output
+launcher.log
+diagnose.txt
