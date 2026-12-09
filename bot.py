@@ -547,6 +547,14 @@ RELATED_WHY = {
 }
 
 
+def fmt_num(value) -> str:
+    try:
+        f = float(value)
+        return str(int(f)) if f.is_integer() else f"{f:.2f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def offer_line(ctx: dict) -> str:
     """只引用知识库里已有的活动，不编造折扣。"""
     if (ctx.get("amount") or 0) >= 300:
@@ -583,7 +591,7 @@ def detect_scene(text: str, ctx: dict, res: dict) -> str:
         w in t for w in ("退货", "退款", "换货", "售后", "少件", "空包", "破损",
                          "错发", "显示签收", "签收没收到", "我的东西", "我的快递",
                          "我的包裹", "我的货", "我的订单", "退款进度", "价保",
-                         "运费险", "补发", "维修", "保修")
+                         "运费险", "补发", "维修", "保修", "定金", "退定金")
     ):
         return "aftersale"
 
@@ -938,6 +946,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             if order:
                 hydrate_order(ctx, order)
                 ctx["_order_loaded"] = order["order_no"]
+                ctx.pop("unknown_order_attempts", None)
                 resumed_order = True
                 steps.append({"kind": "slot", "title": "识别到订单号",
                               "detail": f"{order['order_no']} · {order['status']}"})
@@ -1030,6 +1039,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         current = PRODUCT_BY_SKU.get(ctx.get("sku"))
         similar_id = SIMILAR_SKU.get(ctx.get("sku"))
         similar = PRODUCT_BY_SKU.get(similar_id) if similar_id else None
+        ctx.pop("unclear_attempts", None)
         if similar:
             answer = (f"抱歉，{current['name'] if current else '这款'}暂时没货～"
                       f"同系列的{similar['name']}（{similar['tagline']}，¥{similar['price']}）更接近，"
@@ -1040,6 +1050,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         return done(answer=answer, rule=rule["id"], quick_replies=["看看搭配", "转人工"])
 
     if any(w in text for w in ("还差多少", "差多少", "凑满", "差一点", "还差", "怎么凑单", "凑单还差")):
+        ctx.pop("unclear_attempts", None)
         amount = ctx.get("amount")
         if amount is None:
             return done(answer="您好～您当前订单金额大概多少？我帮您算还差多少能满 300 减 50～",
@@ -1049,23 +1060,23 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             answer = "您好～您当前已经满 300 了，可以直接参与满 300 减 50，我帮您确认一下结算页～"
         elif gap <= 19:
             filler = PRODUCT_BY_SKU["P4"]
-            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，加一件{filler['name']}（¥{filler['price']}）刚好能凑上～"
+            answer = f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，加一件{filler['name']}（¥{filler['price']}）刚好能凑上～"
             cards.append({"type": "product", "product": filler})
         elif gap <= 29:
             filler = PRODUCT_BY_SKU["P5"]
-            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，加一件{filler['name']}（¥{filler['price']}）刚好能凑上～"
+            answer = f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，加一件{filler['name']}（¥{filler['price']}）刚好能凑上～"
             cards.append({"type": "product", "product": filler})
         elif gap <= 48:
             a, b = PRODUCT_BY_SKU["P4"], PRODUCT_BY_SKU["P5"]
-            answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+            answer = (f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，"
                       f"杯刷套装（¥{a['price']}）+ 杯套（¥{b['price']}）一起刚好能凑上～")
             cards.append({"type": "product", "product": a})
         elif gap <= 50:
             filler = PRODUCT_BY_SKU["P3"]
-            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，可以看看{filler['name']}（¥{filler['price']}）～"
+            answer = f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，可以看看{filler['name']}（¥{filler['price']}）～"
             cards.append({"type": "product", "product": filler})
         else:
-            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，差得有点多，不建议硬凑；有需要我帮您看看更合适的组合～"
+            answer = f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，差得有点多，不建议硬凑；有需要我帮您看看更合适的组合～"
         return done(answer=answer, rule=rule["id"], quick_replies=["看看搭配", "转人工"])
 
     # ⑥ 包裹异常（WISMO）：先看订单状态，再决定直接答 / 澄清 / 收证转人工
@@ -1106,6 +1117,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
     if result == "__HANDOFF__":
         return handoff("售后已超期，需人工核实", rule["id"])
     if result:
+        ctx.pop("unclear_attempts", None)
         exchange = False
         if ctx.get("product_type") != "custom" and ctx.get("days_since_sign") is not None                 and ctx["days_since_sign"] <= 7:
             exchange = ctx.pop("_exchange_request", False)
@@ -1137,6 +1149,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
 
     # ⑧.5 搭配推荐 / 优惠咨询：让 quick reply 真的能接住
     if any(w in text for w in ("看看搭配", "怎么搭配", "给我推荐")):
+        ctx.pop("unclear_attempts", None)
         current = PRODUCT_BY_SKU.get(ctx.get("sku"))
         related_ids = RELATED_SKUS.get(ctx.get("sku"), [])
         related = PRODUCT_BY_SKU.get(related_ids[0]) if related_ids else None
@@ -1162,26 +1175,26 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             gap = 300 - amount
             if gap <= 19:
                 filler = PRODUCT_BY_SKU["P4"]
-                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                answer = (f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，"
                           f"可以看看{filler['name']}（¥{filler['price']}）；需要我帮您一起算吗？")
                 cards.append({"type": "product", "product": filler})
             elif gap <= 29:
                 filler = PRODUCT_BY_SKU["P5"]
-                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                answer = (f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，"
                           f"可以看看{filler['name']}（¥{filler['price']}）；需要我帮您一起算吗？")
                 cards.append({"type": "product", "product": filler})
             elif gap <= 48:
                 a, b = PRODUCT_BY_SKU["P4"], PRODUCT_BY_SKU["P5"]
-                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                answer = (f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，"
                           f"杯刷套装（¥{a['price']}）+ 杯套（¥{b['price']}）一起刚好能凑上～")
                 cards.append({"type": "product", "product": a})
             elif gap <= 50:
                 filler = PRODUCT_BY_SKU["P3"]
-                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                answer = (f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，"
                           f"可以看看{filler['name']}（¥{filler['price']}）；需要我帮您一起算吗？")
                 cards.append({"type": "product", "product": filler})
             else:
-                answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，差得有点多，不建议硬凑～"
+                answer = f"您好～您当前 ¥{fmt_num(amount)}，离满 300 减 50 还差 ¥{fmt_num(gap)}，差得有点多，不建议硬凑～"
         elif amount is not None and amount >= 300:
             answer = "您好～您当前已经满 300，可以直接参与满 300 减 50，我帮您确认一下结算页～"
         else:
@@ -1197,6 +1210,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             if faq and all(faq["id"] != h["id"] for h in hits):
                 hits.append(faq)
         if len(hits) >= 2:
+            ctx.pop("unclear_attempts", None)
             answers = [pick_answer(f, text) for f in hits]
             if len(answers) > 1:
                 answers = [answers[0]] + [strip_tone(a) for a in answers[1:]]
@@ -1210,6 +1224,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
     # ⑩ 单意图 FAQ
     faq = engine.classify(text, trace)
     if faq:
+        ctx.pop("unclear_attempts", None)
         if is_expired(faq, now):
             trace.append(f"知识 → {faq['id']} 已过期（valid_to={faq['valid_to']}）")
             steps.append({"kind": "knowledge", "title": f"{faq['id']} · 已过期",
