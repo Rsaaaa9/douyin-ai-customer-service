@@ -308,7 +308,10 @@ def aftersale(text: str, ctx: dict, trace: list[str], steps: list[dict]) -> str 
                   "退款账户", "原路", "银行卡", "支付宝", "微信", "价保", "保修",
                   "维修", "售后中", "平台", "取消售后", "超时", "规则", "政策",
                   "哪天", "没有货", "无货", "生鲜", "贴身", "化妆", "食品",
-                  "超过7天", "超过 7 天")
+                  "超过7天", "超过 7 天", "运费", "运费险", "定金", "尾款",
+                  "账户", "退到哪个", "退到哪里", "退货流程", "怎么退货",
+                  "退货邮费", "邮费谁付", "只退款", "不退货只退款",
+                  "尺码换货", "颜色换货")
     strong_requests = ("我要退货", "我想退货", "申请退货", "我要换货", "我想换货",
                        "我要退", "想退", "退掉", "退货退款", "退换")
     if any(w in text for w in info_words) and not any(w in text for w in strong_requests):
@@ -356,8 +359,8 @@ def order_answer(order: dict, text: str, trace: list[str], steps: list[dict]) ->
     if any(w in text for w in ("退款", "退到", "退钱")):
         refund = order.get("refund")
         if refund:
-            answer = (f"您好～已帮您查到订单 {no} 的退款进度：{refund['stage']}，"
-                      f"提交时间 {refund['submitted_at']}，预计 {refund['eta']} 原路退回。")
+            answer = (f"您好～已帮您查到订单 {no}（{order['item']}，¥{order['amount']}）的退款进度："
+                      f"{refund['stage']}，提交时间 {refund['submitted_at']}，预计 {refund['eta']} 原路退回。")
             trace.append(f"订单 → {no} 退款状态「{refund['stage']}」")
             steps.append({"kind": "knowledge", "title": f"订单 · {no}",
                           "detail": f"退款{refund['stage']}，预计 {refund['eta']} 到账"})
@@ -368,13 +371,15 @@ def order_answer(order: dict, text: str, trace: list[str], steps: list[dict]) ->
         return answer, {"type": "order", "order": order}
 
     latest = order["logistics"][0] if order.get("logistics") else None
+    header = (f"您好～已帮您查到订单 {no}：\n"
+              f"商品：{order['item']}（¥{order['amount']}）\n"
+              f"状态：{order['status']}")
     if latest:
-        answer = (f"您好～已帮您查到订单 {no}：当前【{order['status']}】。"
-                  f"最新物流：{latest['text']}（{latest['time']}）。{order.get('eta', '')}")
+        answer = f"{header}\n最新物流：{latest['text']}（{latest['time']}）。{order.get('eta', '')}"
         steps.append({"kind": "knowledge", "title": f"订单 · {no}",
                       "detail": f"{order['status']} · {latest['text']}"})
     else:
-        answer = f"您好～已帮您查到订单 {no}：当前【{order['status']}】。{order.get('eta', '')}"
+        answer = f"{header}\n{order.get('eta', '')}"
         steps.append({"kind": "knowledge", "title": f"订单 · {no}",
                       "detail": order["status"]})
     trace.append(f"订单 → {no}「{order['status']}」")
@@ -420,6 +425,8 @@ ORDER_QUERY_RE = re.compile(
 
 
 def is_order_query(text: str) -> bool:
+    if any(w in text for w in ("账户", "退到哪个", "退到哪里")):
+        return False
     return bool(ORDER_QUERY_RE.search(text))
 
 
@@ -519,22 +526,25 @@ SCENE_META = {
     "general": {"label": "通用", "note": "按知识库回答"},
 }
 
-BUNDLE_HINTS = {
-    "P1": "给家里大人带一件纯棉 T 恤，或选一条定制刻字项链做礼物",
-    "P2": "搭配一件纯棉 T 恤",
-    "P3": "搭配一条定制刻字项链",
+RELATED_SKUS = {
+    "P1": ["P4", "P5"],
+    "P2": ["P6", "P3"],
+    "P3": ["P2", "P6"],
+    "P4": ["P1"],
+    "P5": ["P1"],
+    "P6": ["P2", "P3"],
+    "P7": ["P1", "P4"],
 }
-DEFAULT_BUNDLE = "同店的儿童保温杯、纯棉 T 恤或定制项链"
-RELATED_SKU = {"P1": "P3", "P2": "P3", "P3": "P2"}
+SIMILAR_SKU = {"P1": "P7", "P7": "P1", "P2": "P3", "P3": "P2"}
 RELATED_WHY = {
-    "P1": "给家里大人带一件，出门一套更省心",
-    "P2": "搭配一件纯棉 T 恤，送礼更有整体感",
-    "P3": "搭配一条定制项链，一套更有记忆点",
+    "P1": "杯刷清洁杯盖和吸管更方便",
+    "P2": "礼盒包装送礼更有仪式感",
+    "P3": "搭配定制刻字项链，一套更有记忆点",
+    "P4": "适配儿童保温杯，清洁杯盖和吸管更省心",
+    "P5": "适配 500ml 杯型，出门防摔防烫",
+    "P6": "送礼时加个礼盒和贺卡，更有心意",
+    "P7": "同系列大容量，适合出门时间更长的场景",
 }
-
-
-def bundle_hint(ctx: dict) -> str:
-    return BUNDLE_HINTS.get(ctx.get("sku"), DEFAULT_BUNDLE)
 
 
 def offer_line(ctx: dict) -> str:
@@ -626,18 +636,15 @@ def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
     if scene == "presale" and answer:
         lead = "" if answer.startswith(("您好", "很抱歉", "不好意思")) else "您好～"
         extra = ""
-        if "您更在意价格" not in answer:
+        low_push = any(k in answer for k in ("暂时没货", "离满 300", "现在下单可享", "满 300 减 50"))
+        if not low_push and "您更在意价格" not in answer:
             extra += " 您更在意价格、颜值还是实用性？我帮您挑一个更合适的～"
-        if "现在下单可享" not in answer:
-            extra += f" {bundle_hint(ctx)}，{offer_line(ctx)}"
         res["answer"] = f"{lead}{answer}{extra}"
         res["quick_replies"] = ["看看搭配", "有什么优惠", "转人工"]
     elif scene == "aftersale":
         if answer:
             lead = "" if answer.startswith(("很抱歉", "您好", "不好意思")) else "很抱歉给您添麻烦了，我先帮您确认一下："
             tail = " 是否可退/可换，我帮您按订单页和平台审核结果跟进，有进展第一时间告诉您。"
-            if route == "bot" and any(k in answer for k in ("7 天", "换货", "15 天")):
-                tail += " 如果您想换颜色或看看其他搭配，我也可以帮您推荐～"
             res["answer"] = f"{lead}{answer}{tail}"
         elif route == "human":
             res["answer"] = "很抱歉给您带来不好的体验，我先帮您转接售后专员核实，您不用重复描述，订单信息我会一起带过去～"
@@ -648,10 +655,7 @@ def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
             res["answer"] = f"{answer} 我理解您的心情，如果还有问题我帮您转人工。"
     elif scene == "shipping":
         if answer and "\n\n" in answer:
-            res["answer"] = (
-                f"收到您的催发货，已经帮您记录加急～{answer} "
-                f"等发货的时候，您也可以看看{bundle_hint(ctx)}，一起买更划算～"
-            )
+            res["answer"] = f"收到您的催发货，已经帮您记录加急～{answer}"
         elif answer and "48 小时" in answer:
             res["answer"] = (
                 f"收到您的催发货，已经帮您记录加急～{answer} "
@@ -675,9 +679,9 @@ def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
             res["answer"] = f"{answer} 需要的话，{tail}"
         elif "在的" in answer:
             if product:
-                res["answer"] = f"{answer} 上次您看的是{name}，现在下单还有店铺限时优惠哦～这次想继续看这款吗？"
+                res["answer"] = f"{answer} 上次您看的是{name}，这次想继续看这款吗？"
             else:
-                res["answer"] = f"{answer} 现在下单还有店铺限时优惠哦～这次想继续看刚才那款，还是换个方向？"
+                res["answer"] = f"{answer} 这次想继续看刚才那款，还是换个方向？"
 
     if route == "human" and not res.get("answer"):
         res["answer"] = "非常抱歉，这个问题我帮您转接专员进一步确认，您不用重复描述，相关信息我会一起带过去～"
@@ -689,6 +693,11 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
                   now: datetime | None = None, engine=None) -> dict:
     ctx = dict(ctx or {})
     now = now or datetime.now()
+    for _p in PRODUCTS:
+        if _p["name"] in text:
+            ctx["sku"] = _p["sku"]
+            ctx["product_type"] = _p["type"]
+            break
     ctx.setdefault("hour", now.hour)
     engine = engine or LocalEngine()
     trace: list[str] = []
@@ -734,6 +743,39 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         ctx.pop("issue_type", None)
         ctx.pop("issue_type_attempts", None)
         ctx.pop("order_help", None)
+
+    def clarify(question: str, quick_replies: list[str], reason: str = "需求不明确"):
+        ctx["unclear_attempts"] = ctx.get("unclear_attempts", 0) + 1
+        trace.append(f"澄清 → {reason}（第 {ctx['unclear_attempts']} 次）")
+        steps.append({"kind": "slot", "title": "需求不明确",
+                      "detail": f"{reason}，先澄清；连续两次仍不明确则转人工"})
+        if ctx["unclear_attempts"] >= 2:
+            return handoff("多次无法理解您的需求", "R5")
+        return done(answer=question, quick_replies=quick_replies)
+
+    def unknown_order(no: str):
+        attempts = ctx.get("unknown_order_attempts", 0) + 1
+        ctx["unknown_order_attempts"] = attempts
+        trace.append(f"订单 → {no} 未查询到（第 {attempts} 次）")
+        steps.append({"kind": "knowledge", "title": f"订单 · {no}",
+                      "detail": "订单库中没有这个订单号"})
+        if attempts >= 2:
+            return handoff("多次未查询到订单号", "R5")
+        return done(answer=f"抱歉，没有查询到订单号 {no}，麻烦您核对一下是否复制完整；如果订单号没问题，我可以帮您转专员继续查～",
+                    quick_replies=["重新输入订单号", "转人工"])
+
+    def order_info(order: dict, intent: str | None = None):
+        ctx.pop("unclear_attempts", None)
+        ctx.pop("unknown_order_attempts", None)
+        if intent is None:
+            intent = ctx.pop("order_intent", None)
+        else:
+            ctx.pop("order_intent", None)
+        query = "退款到哪了" if intent == "refund" else "我的快递到哪了"
+        answer, card = order_answer(order, query, trace, steps)
+        cards.append(card)
+        return done(answer=answer, rule="R5",
+                    quick_replies=["退款进度", "我要退货", "转人工"])
 
     def ask_order_for_issue(issue: str | None):
         ctx["order_help"] = True
@@ -916,6 +958,116 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
     if reason := handoff_reason(text, trace, steps):
         return handoff(reason, rule["id"])
 
+    # ⑤.5 订单号、入口、歧义类问题：先接住，别让 FAQ 误判
+    txt = (text or "").strip()
+    typed_unknown = parse_order_no(text)
+    if typed_unknown and not find_order(typed_unknown):
+        return unknown_order(typed_unknown)
+
+    if any(w in text for w in ("订单在哪看", "订单在哪里看", "订单在哪查看", "订单哪里看", "怎么查看订单")):
+        return done(answer="您好～在「我的订单」页就能看到订单状态、物流和售后进度；您把订单号发我，我也可以直接帮您查～",
+                    quick_replies=["提供订单号", "转人工"])
+
+    if any(w in text for w in ("订单流程", "流程到哪", "处理到哪", "审核到哪", "售后进度到哪")):
+        if order:
+            return order_info(order)
+        return done(answer="您好～订单流程一般是：待付款 → 待发货 → 已发货 → 已签收；售后则是提交 → 审核 → 处理中 → 完成。您把订单号发我，我帮您看具体到哪一步～",
+                    quick_replies=["提供订单号", "转人工"])
+
+    if any(w in text for w in ("商品在哪买", "在哪里买", "在哪买", "哪里买", "在哪下单")):
+        product = PRODUCT_BY_SKU.get(ctx.get("sku"))
+        if product:
+            return done(answer=f"您好～{product['name']}在店铺商品页可以直接选规格下单，当前价格 ¥{product['price']}；需要的话我帮您看看怎么买更合适～",
+                        quick_replies=["看看搭配", "有什么优惠", "转人工"])
+        return done(answer="您好～在店铺首页或商品页选好规格就能下单；您看的是哪款？我帮您找～",
+                    quick_replies=["看看搭配", "转人工"])
+
+    if txt in ("提供订单号", "重新输入订单号", "输入订单号"):
+        return done(ask="麻烦您提供一下订单号（例如 DY20261206001），我帮您查～",
+                    pending="order_no",
+                    quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
+
+    if txt in ("物流到货", "物流在哪", "物流到哪", "查物流"):
+        if order:
+            return order_info(order, "logistics")
+        ctx["order_intent"] = "logistics"
+        return done(ask="麻烦您提供一下订单号，我帮您查物流到哪了～", pending="order_no",
+                    quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
+
+    if txt in ("退款到账", "退款到哪", "查退款"):
+        if order:
+            return order_info(order, "refund")
+        ctx["order_intent"] = "refund"
+        return done(ask="麻烦您提供一下订单号，我帮您查退款到账进度～", pending="order_no",
+                    quick_replies=["DY20261201008", "DY20261128003", "算了"])
+
+    arrival = any(w in text for w in ("到了吗", "到了没", "到了没有", "到货了吗", "到货没", "到了嘛", "到没到", "到货了没"))
+    if arrival:
+        if order:
+            refund = bool(order.get("refund")) or "退款" in text or "到账" in text
+            return order_info(order, "refund" if refund else "logistics")
+        if "退款" in text or "到账" in text:
+            ctx["order_intent"] = "refund"
+            return done(ask="您好～您是想问退款到账吗？麻烦提供一下订单号，我帮您查～",
+                        pending="order_no", quick_replies=["DY20261128003", "转人工"])
+        return clarify("您好～您是想问物流到货，还是退款到账？我帮您对应查一下～",
+                       ["物流到货", "退款到账", "转人工"], "到了吗")
+
+    if txt in ("在哪", "在哪里", "在哪儿", "在哪呢", "在哪呀"):
+        if order:
+            return order_info(order)
+        return clarify("您好～您是想问商品在哪买、订单在哪看，还是物流到哪？我帮您对应处理～",
+                       ["商品在哪买", "订单在哪看", "物流到哪", "转人工"], "在哪")
+
+    # ⑤.6 缺货相似推荐 / 凑单提醒：只在用户明确问到时出现
+    stock_words = ("没货", "缺货", "售罄", "买不到", "下架")
+    restock_words = ("什么时候补", "补货", "到货提醒", "登记", "通知我", "有货通知")
+    asking_stock = any(w in text for w in ("有没有", "还有", "有货吗", "吗"))
+    risk_words = ("欺诈", "投诉", "举报", "12315", "赔偿", "曝光", "差评", "假货")
+    if (any(w in text for w in stock_words)
+            and not any(w in text for w in restock_words)
+            and not asking_stock and not any(w in text for w in risk_words)):
+        current = PRODUCT_BY_SKU.get(ctx.get("sku"))
+        similar_id = SIMILAR_SKU.get(ctx.get("sku"))
+        similar = PRODUCT_BY_SKU.get(similar_id) if similar_id else None
+        if similar:
+            answer = (f"抱歉，{current['name'] if current else '这款'}暂时没货～"
+                      f"同系列的{similar['name']}（{similar['tagline']}，¥{similar['price']}）更接近，"
+                      "您看要不要我帮您对比一下？")
+            cards.append({"type": "product", "product": similar})
+        else:
+            answer = "抱歉，这款暂时没货～您看的是哪款？我帮您找相似的替代款～"
+        return done(answer=answer, rule=rule["id"], quick_replies=["看看搭配", "转人工"])
+
+    if any(w in text for w in ("还差多少", "差多少", "凑满", "差一点", "还差", "怎么凑单", "凑单还差")):
+        amount = ctx.get("amount")
+        if amount is None:
+            return done(answer="您好～您当前订单金额大概多少？我帮您算还差多少能满 300 减 50～",
+                        rule=rule["id"], quick_replies=["有什么优惠", "转人工"])
+        gap = 300 - amount
+        if gap <= 0:
+            answer = "您好～您当前已经满 300 了，可以直接参与满 300 减 50，我帮您确认一下结算页～"
+        elif gap <= 19:
+            filler = PRODUCT_BY_SKU["P4"]
+            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，加一件{filler['name']}（¥{filler['price']}）刚好能凑上～"
+            cards.append({"type": "product", "product": filler})
+        elif gap <= 29:
+            filler = PRODUCT_BY_SKU["P5"]
+            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，加一件{filler['name']}（¥{filler['price']}）刚好能凑上～"
+            cards.append({"type": "product", "product": filler})
+        elif gap <= 48:
+            a, b = PRODUCT_BY_SKU["P4"], PRODUCT_BY_SKU["P5"]
+            answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                      f"杯刷套装（¥{a['price']}）+ 杯套（¥{b['price']}）一起刚好能凑上～")
+            cards.append({"type": "product", "product": a})
+        elif gap <= 50:
+            filler = PRODUCT_BY_SKU["P3"]
+            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，可以看看{filler['name']}（¥{filler['price']}）～"
+            cards.append({"type": "product", "product": filler})
+        else:
+            answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，差得有点多，不建议硬凑；有需要我帮您看看更合适的组合～"
+        return done(answer=answer, rule=rule["id"], quick_replies=["看看搭配", "转人工"])
+
     # ⑥ 包裹异常（WISMO）：先看订单状态，再决定直接答 / 澄清 / 收证转人工
     issue = parse_issue_type(text) or ctx.get("issue_type")
     want_help = (is_vague_order_issue(text) or bool(ctx.get("order_help"))
@@ -968,7 +1120,9 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
 
     # ⑧ 订单查询：已拿到订单号
     if order and (is_order_query(text) or resumed_order):
-        answer, card = order_answer(order, text, trace, steps)
+        intent = ctx.pop("order_intent", None)
+        query = "退款到哪了" if (intent == "refund" or "退款" in text) else text
+        answer, card = order_answer(order, query, trace, steps)
         cards.append(card)
         return done(answer=answer, rule=rule["id"], quick_replies=["退款进度", "我要退货", "转人工"])
 
@@ -984,12 +1138,17 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
     # ⑧.5 搭配推荐 / 优惠咨询：让 quick reply 真的能接住
     if any(w in text for w in ("看看搭配", "怎么搭配", "给我推荐")):
         current = PRODUCT_BY_SKU.get(ctx.get("sku"))
-        related = PRODUCT_BY_SKU.get(RELATED_SKU.get(ctx.get("sku")))
+        related_ids = RELATED_SKUS.get(ctx.get("sku"), [])
+        related = PRODUCT_BY_SKU.get(related_ids[0]) if related_ids else None
         if related:
             lead = f"您好～我帮您看了一下，{current['name'] if current else '这款'}可以这样搭："
-            why = RELATED_WHY.get(ctx.get("sku"), "一起买更划算")
+            why = RELATED_WHY.get(ctx.get("sku"), "一起买更合适")
+            others = [PRODUCT_BY_SKU[i]["name"] for i in related_ids[1:] if i in PRODUCT_BY_SKU]
             answer = (f"{lead}{related['name']}（{related['tagline']}，¥{related['price']}），"
-                      f"{why}。{offer_line(ctx)} 需要的话，我帮您一起加进订单～")
+                      f"{why}。")
+            if others:
+                answer += f"另外也可以看看{'、'.join(others)}。"
+            answer += "需要的话，我帮您一起加进订单～"
             cards.append({"type": "product", "product": related})
         else:
             answer = (f"您好～同店有儿童保温杯、纯棉 T 恤和定制刻字项链，"
@@ -998,9 +1157,36 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
                     quick_replies=["有什么优惠", "转人工"])
 
     if any(w in text for w in ("有什么优惠", "优惠活动", "现在有活动吗")):
-        return done(answer=f"您好～{offer_line(ctx)} 您想看的商品我也可以帮您一起算，"
-                           "看看哪套更适合您～",
-                    rule=rule["id"], quick_replies=["看看搭配", "转人工"])
+        amount = ctx.get("amount")
+        if amount is not None and 0 < 300 - amount <= 50:
+            gap = 300 - amount
+            if gap <= 19:
+                filler = PRODUCT_BY_SKU["P4"]
+                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                          f"可以看看{filler['name']}（¥{filler['price']}）；需要我帮您一起算吗？")
+                cards.append({"type": "product", "product": filler})
+            elif gap <= 29:
+                filler = PRODUCT_BY_SKU["P5"]
+                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                          f"可以看看{filler['name']}（¥{filler['price']}）；需要我帮您一起算吗？")
+                cards.append({"type": "product", "product": filler})
+            elif gap <= 48:
+                a, b = PRODUCT_BY_SKU["P4"], PRODUCT_BY_SKU["P5"]
+                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                          f"杯刷套装（¥{a['price']}）+ 杯套（¥{b['price']}）一起刚好能凑上～")
+                cards.append({"type": "product", "product": a})
+            elif gap <= 50:
+                filler = PRODUCT_BY_SKU["P3"]
+                answer = (f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，"
+                          f"可以看看{filler['name']}（¥{filler['price']}）；需要我帮您一起算吗？")
+                cards.append({"type": "product", "product": filler})
+            else:
+                answer = f"您好～您当前 ¥{amount}，离满 300 减 50 还差 ¥{gap}，差得有点多，不建议硬凑～"
+        elif amount is not None and amount >= 300:
+            answer = "您好～您当前已经满 300，可以直接参与满 300 减 50，我帮您确认一下结算页～"
+        else:
+            answer = f"您好～{offer_line(ctx)} 您想看的商品我也可以帮您一起算，看看哪套更适合您～"
+        return done(answer=answer, rule=rule["id"], quick_replies=["看看搭配", "转人工"])
 
     # ⑨ 多意图：先答主问题，再答第二个
     parts = [p.strip(" ？?。") for p in re.split(r"[，,。；;]|顺便|另外|还有|再问", text) if p.strip()]
