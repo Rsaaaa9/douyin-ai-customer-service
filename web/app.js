@@ -1252,7 +1252,7 @@
           <h4 class="faq-q">${esc(f.standard)}</h4>
           <div class="faq-similar">${(f.similar || []).slice(0, 5).map((s) => `<span class="faq-sim">${esc(s)}</span>`).join("")}${(f.similar || []).length > 5 ? `<span class="faq-sim">+${f.similar.length - 5}</span>` : ""}</div>
           ${expired
-            ? `<p class="faq-a faq-expired">原答案（已停用）：${esc(f.answer)}</p><p class="faq-a faq-live">引擎当前回复：该活动已于 ${esc(f.valid_to.slice(0, 10))} 结束，当前活动请以商品页为准。</p>`
+            ? `<p class="faq-a faq-expired">原答案（已停用）：${esc(f.answer)}</p><p class="faq-a faq-live">引擎当前回复：该活动已于 ${esc(f.valid_to.slice(0, 10))} 结束，我帮您看看现在还有哪些优惠～</p>`
             : `<p class="faq-a">${esc(f.answer)}</p>`}
         </article>`;
     }).join("") || `<div class="empty-state" style="grid-column:1/-1"><div class="empty-icon">${I("search")}</div><b>没有匹配的 FAQ</b><p>换一个关键词试试。</p></div>`;

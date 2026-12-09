@@ -48,7 +48,7 @@ def auto_category(rec: dict) -> tuple[str, str]:
         return "待标注", "评估失败，需人工归因"
     if "已过期" in trace:
         return "知识过期", "命中的 FAQ 超出有效期"
-    if rec.get("route") == "human" and rec.get("reason") == "未能识别意图":
+    if rec.get("route") == "human" and rec.get("reason") in ("未能识别意图", "我帮您转接专员进一步确认"):
         return "知识缺", "走兜底，FAQ/属性都没命中"
     if rec.get("route") == "bot" and any(k in text for k in ("投诉", "12315", "曝光", "假货", "差评")):
         return "该转未转", "含高危词却由机器人作答"

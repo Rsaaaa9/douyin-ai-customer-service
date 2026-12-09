@@ -50,6 +50,38 @@ ORDER_BY_NO = {o["order_no"].upper(): o for o in ORDERS}
 HANDOFF_KEYWORDS = POLICY.get("handoff_keywords", [])
 CATEGORY_ORDER = ["正常", "边界", "对抗", "多轮", "知识", "长难句"]
 
+# 客服口吻：同一套事实，用更像真人的方式开头；KB 展示与聊天共用这一层
+FAQ_TONE = {
+    "物流": "我帮您看一下物流～",
+    "售后": "很抱歉给您添麻烦了，我帮您确认一下售后～",
+    "售前": "这款我帮您介绍一下～",
+    "发票": "您好，发票这边我帮您处理～",
+    "活动": "您好～活动我帮您算一下～",
+    "支付": "您好，支付问题我帮您看一下～",
+    "账户": "您好，账户问题我帮您处理～",
+    "特殊": "您好，我帮您确认一下～",
+    "规则": "您好，我帮您确认一下～",
+    "其他": "您好，我帮您确认一下～",
+}
+_TONE_PREFIXES = tuple(sorted(set(FAQ_TONE.values()), key=len, reverse=True))
+
+
+def polite_faq(answer: str, category: str | None) -> str:
+    """给 FAQ 答案加客服口吻，不改变事实。"""
+    if not answer:
+        return answer
+    if answer.startswith(("您好", "很抱歉", "不好意思", "我帮您看一下物流")):
+        return answer
+    return FAQ_TONE.get(category or "其他", FAQ_TONE["其他"]) + answer
+
+
+def strip_tone(answer: str) -> str:
+    """多意图拼接时，第二段不再重复“您好”。"""
+    for prefix in _TONE_PREFIXES + ("您好，", "您好～"):
+        if answer.startswith(prefix):
+            return answer[len(prefix):]
+    return answer
+
 
 # ============================================================================
 # 文本相似度
@@ -73,7 +105,7 @@ def pick_answer(faq: dict, text: str) -> str:
     if len(answers) == 1:
         return answers[0]
     idx = sum(ord(ch) for ch in text) % len(answers)
-    return answers[idx]
+    return polite_faq(answers[idx], faq.get("category"))
 
 
 # ============================================================================
@@ -286,13 +318,14 @@ def aftersale(text: str, ctx: dict, trace: list[str], steps: list[dict]) -> str 
     if "定制" in text and ctx.get("product_type") != "custom":
         ctx["product_type"] = "custom"
 
+    want_exchange = any(w in text for w in ("换货", "换一个", "换颜色", "换尺码", "换个"))
     days = ctx.get("days_since_sign")
     if days is None:
         if ctx.get("product_type") == "custom":
             trace.append("售后规则 → 定制商品 → 不支持无理由")
             steps.append({"kind": "rule", "title": "售后规则 · 定制商品",
                           "detail": "特殊品类不适用 7 天无理由，先说明再结束"})
-            return "定制商品不支持 7 天无理由退货，如为质量问题请提供照片，我们会为您核实处理。"
+            return "很抱歉，定制商品不支持 7 天无理由退货；如果是质量问题，麻烦您拍张照片发我，我帮您核实处理～"
         steps.append({"kind": "slot", "title": "缺少槽位 · 签收天数",
                       "detail": "退货时效依赖签收时间，先追问一次"})
         return "__ASK_DAYS__"
@@ -300,12 +333,18 @@ def aftersale(text: str, ctx: dict, trace: list[str], steps: list[dict]) -> str 
         trace.append(f"售后规则 → 定制 + 签收 {days} 天 → 不支持")
         steps.append({"kind": "rule", "title": "售后规则 · 定制商品",
                       "detail": f"签收 {days} 天，仍不支持无理由退货"})
-        return "定制商品不支持 7 天无理由退货，如为质量问题请提供照片，我们会为您核实处理。"
+        return "很抱歉，定制商品不支持 7 天无理由退货；如果是质量问题，麻烦您拍张照片发我，我帮您核实处理～"
     if days <= 7:
+        if want_exchange:
+            ctx["_exchange_request"] = True
+            trace.append(f"售后规则 → 签收 {days} 天 ≤ 7 → 支持换货")
+            steps.append({"kind": "rule", "title": "售后规则 · 7 天无理由换货",
+                          "detail": f"签收 {days} 天，在时效内 → 发送换货卡片（只发起，不直接退款）"})
+            return "支持 7 天无理由换货，麻烦您在订单页选择「申请换货」，商品需不影响二次销售、吊牌完整；运费险已赠送～"
         trace.append(f"售后规则 → 签收 {days} 天 ≤ 7 → 支持")
         steps.append({"kind": "rule", "title": "售后规则 · 7 天无理由",
                       "detail": f"签收 {days} 天，在时效内 → 发送退货卡片（只发起，不直接退款）"})
-        return "支持 7 天无理由退货：请在订单页点击「申请退货」，商品需不影响二次销售、吊牌完整；运费险已赠送。"
+        return "支持 7 天无理由退货，麻烦您在订单页点击「申请退货」，商品需不影响二次销售、吊牌完整；运费险已赠送～"
     trace.append(f"售后规则 → 签收 {days} 天 > 7 → 超期转人工")
     steps.append({"kind": "rule", "title": "售后规则 · 已超期",
                   "detail": f"签收 {days} 天 > 7 天，需人工核实，交给人工处理"})
@@ -317,25 +356,25 @@ def order_answer(order: dict, text: str, trace: list[str], steps: list[dict]) ->
     if any(w in text for w in ("退款", "退到", "退钱")):
         refund = order.get("refund")
         if refund:
-            answer = (f"已查到订单 {no} 的退款进度：{refund['stage']}，"
+            answer = (f"您好～已帮您查到订单 {no} 的退款进度：{refund['stage']}，"
                       f"提交时间 {refund['submitted_at']}，预计 {refund['eta']} 原路退回。")
             trace.append(f"订单 → {no} 退款状态「{refund['stage']}」")
             steps.append({"kind": "knowledge", "title": f"订单 · {no}",
                           "detail": f"退款{refund['stage']}，预计 {refund['eta']} 到账"})
         else:
-            answer = f"订单 {no} 当前没有进行中的退款申请。如需申请，请在订单页点击「申请退款」。"
+            answer = f"您好～我帮您查了，订单 {no} 当前没有进行中的退款申请。需要的话，我帮您在订单页发起申请～"
             steps.append({"kind": "knowledge", "title": f"订单 · {no}",
                           "detail": "没有进行中的退款申请"})
         return answer, {"type": "order", "order": order}
 
     latest = order["logistics"][0] if order.get("logistics") else None
     if latest:
-        answer = (f"已为您查到订单 {no}：当前【{order['status']}】。"
+        answer = (f"您好～已帮您查到订单 {no}：当前【{order['status']}】。"
                   f"最新物流：{latest['text']}（{latest['time']}）。{order.get('eta', '')}")
         steps.append({"kind": "knowledge", "title": f"订单 · {no}",
                       "detail": f"{order['status']} · {latest['text']}"})
     else:
-        answer = f"已为您查到订单 {no}：当前【{order['status']}】。{order.get('eta', '')}"
+        answer = f"您好～已帮您查到订单 {no}：当前【{order['status']}】。{order.get('eta', '')}"
         steps.append({"kind": "knowledge", "title": f"订单 · {no}",
                       "detail": order["status"]})
     trace.append(f"订单 → {no}「{order['status']}」")
@@ -432,10 +471,25 @@ def is_order_issue_context(text: str) -> bool:
         or is_vague_order_issue(text)
 
 
+def friendly_reason(reason: str) -> str:
+    """把内部规则原因翻译成用户能看懂、不推诿的说法。"""
+    if reason.startswith("分流规则 R1"):
+        return "涉及售后/退款，需要专员帮您核实"
+    if reason.startswith("分流规则 R2"):
+        return "同一问题 48 小时内重复进线，换专员跟进更稳妥"
+    if reason.startswith("分流规则 R4"):
+        return "订单金额较高，专员跟进更稳妥"
+    if reason in ("未能识别意图", "我帮您转接专员进一步确认"):
+        return "这个问题需要专员进一步确认"
+    if reason.startswith("检测到"):
+        return "涉及投诉/风险，需要专员马上处理"
+    return reason
+
+
 def build_summary(ctx: dict, text: str, reason: str) -> list[str]:
     product = PRODUCT_BY_SKU.get(ctx.get("sku"))
     order = find_order(ctx.get("order_no"))
-    summary = [f"咨询内容：{text}", f"触发原因：{reason}"]
+    summary = [f"咨询内容：{text}", f"触发原因：{friendly_reason(reason)}"]
     if ctx.get("order_no"):
         summary.append(f"订单：{ctx['order_no']} · {ctx.get('order_status', '')}")
     if order and order.get("refund"):
@@ -458,12 +512,31 @@ def build_summary(ctx: dict, text: str, reason: str) -> list[str]:
 
 SCENE_META = {
     "presale": {"label": "售前咨询", "note": "热情、主动推荐、给选项"},
-    "aftersale": {"label": "售后处理", "note": "克制、只陈述政策、不承诺"},
+    "aftersale": {"label": "售后处理", "note": "先共情、克制、只陈述政策"},
     "complaint": {"label": "投诉安抚", "note": "共情、先接情绪再讲流程"},
     "shipping": {"label": "催发货", "note": "简洁、给确定时间、不解释太多"},
     "smalltalk": {"label": "闲聊/挽回", "note": "轻松、有记忆点"},
     "general": {"label": "通用", "note": "按知识库回答"},
 }
+
+BUNDLE_HINTS = {
+    "P1": "给家里大人带一件纯棉 T 恤，或选一条定制刻字项链做礼物",
+    "P2": "搭配一件纯棉 T 恤",
+    "P3": "搭配一条定制刻字项链",
+}
+DEFAULT_BUNDLE = "同店的儿童保温杯、纯棉 T 恤或定制项链"
+
+
+def bundle_hint(ctx: dict) -> str:
+    return BUNDLE_HINTS.get(ctx.get("sku"), DEFAULT_BUNDLE)
+
+
+def offer_line(ctx: dict) -> str:
+    """只引用知识库里已有的活动，不编造折扣。"""
+    if (ctx.get("amount") or 0) >= 300:
+        return "现在下单可享店铺限时优惠哦～我再帮您看看有没有更合适的搭配。"
+    return "现在下单可享店铺限时优惠哦～满 300 减 50，我帮您算一下怎么搭配最划算。"
+
 
 AFTERSALE_FIDS = {
     "F05", "F06", "F11", "F12", "F13", "F16", "F29", "F32", "F33",
@@ -485,6 +558,10 @@ def detect_scene(text: str, ctx: dict, res: dict) -> str:
         return "complaint"
     if "主播" in t and any(w in t for w in ("说", "送", "承诺", "答应", "保证", "赠")):
         return "complaint"
+
+    # 纯查物流/订单进度不是售后，别把“到哪了”答成退货政策
+    if is_order_query(t) and not any(w in t for w in ("退货", "退款", "售后", "换货", "少件", "空包", "破损", "错发")):
+        return "general"
 
     if fid in AFTERSALE_FIDS or any(
         w in t for w in ("退货", "退款", "换货", "售后", "少件", "空包", "破损",
@@ -541,34 +618,48 @@ def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
     route = res.get("route")
 
     if scene == "presale" and answer:
+        lead = "" if answer.startswith(("您好", "很抱歉", "不好意思")) else "您好～"
         res["answer"] = (
-            f"这款我建议您先看使用场景～{answer} "
-            "您更在意价格、颜值还是实用性？我可以帮您挑。"
+            f"{lead}{answer} "
+            "您更在意价格、颜值还是实用性？我帮您挑一个更合适的～ "
+            f"{bundle_hint(ctx)}，{offer_line(ctx)}"
         )
+        res["quick_replies"] = ["看看搭配", "有什么优惠", "转人工"]
     elif scene == "aftersale":
         if answer:
-            res["answer"] = (
-                f"我按平台规则为您说明：{answer} "
-                "是否可退/可换以订单页和人工核实为准，我不做额外承诺。"
-            )
+            lead = "" if answer.startswith(("很抱歉", "您好", "不好意思")) else "很抱歉给您添麻烦了，我先帮您确认一下："
+            tail = " 是否可退/可换，我帮您按订单页和平台审核结果跟进，有进展第一时间告诉您。"
+            if route == "bot" and any(k in answer for k in ("7 天", "换货", "15 天")):
+                tail += " 如果您想换颜色或看看其他搭配，我也可以帮您推荐～"
+            res["answer"] = f"{lead}{answer}{tail}"
         elif route == "human":
-            res["answer"] = "我按平台规则为您说明，涉及金额/超期的情况我帮您转人工核实，您不用重复描述。"
+            res["answer"] = "很抱歉给您带来不好的体验，我先帮您转接售后专员核实，您不用重复描述，订单信息我会一起带过去～"
     elif scene == "complaint":
         if route == "human":
-            res["answer"] = "非常理解您的心情，先给您添麻烦了。我马上帮您转接专员，您不用再重复描述。"
+            res["answer"] = "非常理解您的心情，也很抱歉给您带来了不好的体验～我马上帮您转接专员，您不用重复描述，订单信息我会一起带过去。"
         elif answer:
             res["answer"] = f"{answer} 我理解您的心情，如果还有问题我帮您转人工。"
     elif scene == "shipping":
         if answer and "\n\n" in answer:
-            res["answer"] = f"收到，我帮您催。{answer}"
+            res["answer"] = (
+                f"收到您的催发货，已经帮您记录加急～{answer} "
+                f"等发货的时候，您也可以看看{bundle_hint(ctx)}，一起买更划算～"
+            )
         elif answer and "48 小时" in answer:
-            res["answer"] = "收到，已记录催发。今天 18:00 前给您一次明确回复；正常 48 小时内发出。"
+            res["answer"] = (
+                f"收到您的催发货，已经帮您记录加急～{answer} "
+                "今天 18:00 前我再帮您确认一次仓库进度，您不用一直盯着～"
+            )
         elif answer and "5-7 天" in answer:
-            res["answer"] = "收到，已记录。预售款按页面标注的 5-7 天发出；今天 18:00 前再帮您确认一次仓库进度。"
+            res["answer"] = (
+                f"收到您的催发货，已经帮您记录加急～{answer} "
+                "今天 18:00 前我再帮您确认一次进度～"
+            )
         elif answer:
-            res["answer"] = f"收到，我帮您催。{answer}"
+            res["answer"] = f"收到您的催发货，已经帮您记录加急～{answer}"
         elif route == "human":
-            res["answer"] = "收到，已记录。今天 18:00 前给您一次明确回复，我帮您转专员跟进。"
+            res["answer"] = "收到您的催发货，已经帮您记录加急～我帮您转专员跟进，今天 18:00 前给您一次明确回复。"
+        res["quick_replies"] = ["看看搭配", "有什么优惠", "转人工"]
     elif scene == "smalltalk" and answer:
         product = PRODUCT_BY_SKU.get(ctx.get("sku"))
         name = product["name"] if product else "刚才看的商品"
@@ -577,9 +668,12 @@ def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
             res["answer"] = f"{answer} 需要的话，{tail}"
         elif "在的" in answer:
             if product:
-                res["answer"] = f"{answer} 上次您看的是{name}，这次想继续看这款吗？"
+                res["answer"] = f"{answer} 上次您看的是{name}，现在下单还有店铺限时优惠哦～这次想继续看这款吗？"
             else:
-                res["answer"] = f"{answer} 这次想继续看刚才那款，还是换个方向？"
+                res["answer"] = f"{answer} 现在下单还有店铺限时优惠哦～这次想继续看刚才那款，还是换个方向？"
+
+    if route == "human" and not res.get("answer"):
+        res["answer"] = "非常抱歉，这个问题我帮您转接专员进一步确认，您不用重复描述，相关信息我会一起带过去～"
 
     return res
 
@@ -639,7 +733,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         if issue:
             ctx["issue_type"] = issue
         return done(
-            ask="请提供订单号（例如 DY20261201008），我帮您判断是物流、少件还是破损。",
+            ask="麻烦您提供一下订单号（例如 DY20261201008），我帮您判断是物流、少件还是破损。",
             pending="order_no",
             quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"],
         )
@@ -667,14 +761,14 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
                     answer = "定制商品正在制作中，预计 5-7 天发出，具体以订单页显示为准。"
                 else:
                     f01 = next((f for f in FAQ if f["id"] == "F01"), None)
-                    answer = pick_answer(f01, "什么时候发货") if f01 else "仓库会尽快为您发货，具体以订单页为准。"
+                    answer = pick_answer(f01, "什么时候发货") if f01 else "仓库会尽快为您安排发货，具体我帮您按订单页确认～"
                 cards.append({"type": "order", "order": order})
                 clear_issue()
                 return done(answer=answer, rule="R5", quick_replies=["退款进度", "我要退货", "转人工"])
             if order.get("status") == "已签收":
                 f12 = next((f for f in FAQ if f["id"] == "F12"), None)
                 answer = (pick_answer(f12, "显示签收但没收到") if f12
-                          else "系统显示已签收。先确认家人/门卫/驿站是否代收；仍未找到请联系客服核查。")
+                          else "您好～系统显示已签收，麻烦您先看看家人、门卫或驿站有没有代收；如果都没有，您随时找我，我帮您向快递核查。")
                 return handoff("显示签收但未收到，需快递核查", "R5", answer=answer)
             answer, card = order_answer(order, "我的快递到哪了", trace, steps)
             cards.append(card)
@@ -684,19 +778,19 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         if issue == "signed_not_received":
             f12 = next((f for f in FAQ if f["id"] == "F12"), None)
             answer = (pick_answer(f12, "显示签收但没收到") if f12
-                      else "系统显示已签收。先确认家人/门卫/驿站是否代收；仍未找到请联系客服核查。")
+                      else "您好～系统显示已签收，麻烦您先看看家人、门卫或驿站有没有代收；如果都没有，您随时找我，我帮您向快递核查。")
             return handoff("显示签收但未收到，需快递核查", "R5", answer=answer)
 
         if issue == "missing_item":
             f11 = next((f for f in FAQ if f["id"] == "F11"), None)
             answer = (pick_answer(f11, "少发错发") if f11
-                      else "请提供开箱视频或照片，我们核实后会为您补发或退款；如为分包裹发货，第二件可能在运输中。")
+                      else "麻烦您提供开箱视频或照片，我帮您核实补发或退款；如果是分包裹发货，第二件可能还在运输中～")
             return handoff("少件/空包需人工核实补发", "R5", answer=answer)
 
         if issue == "damaged_wrong":
             f16 = next((f for f in FAQ if f["id"] == "F16"), None)
             answer = (pick_answer(f16, "质量问题怎么换") if f16
-                      else "请在 15 天内提供问题照片或视频，我们核实后为您换货；超期需转人工审批。")
+                      else "麻烦您在 15 天内提供问题照片或视频，我帮您核实换货；超过 15 天我帮您提交人工审核，进度我会及时同步～")
             return handoff("破损/错发需人工核实换货", "R5", answer=answer)
 
         return handoff(f"包裹问题（{label}）需人工核实", "R5")
@@ -769,12 +863,12 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
                 steps.append({"kind": "slot", "title": "订单号未识别",
                               "detail": "连续两次没查到，给自助指引，避免死循环"})
                 clear_issue()
-                return done(answer="没有查到该订单，请核对订单号，或在「我的订单」页直接查看物流与售后进度。",
+                return done(answer="不好意思，没有查到该订单，麻烦您核对一下订单号，或在「我的订单」页直接查看物流与售后进度。",
                             quick_replies=["我要退货", "什么时候发货"])
             trace.append("槽位 → 订单号未识别，再给一次机会")
             steps.append({"kind": "slot", "title": "订单号未识别",
                           "detail": f"第 {attempts} 次没查到，请用户核对"})
-            return done(ask="没有查到对应订单，请核对订单号（例如 DY20261206001）。",
+            return done(ask="不好意思，没有查到对应订单，麻烦您核对一下订单号（例如 DY20261206001）。",
                         pending="order_no",
                         quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
         hydrate_order(ctx, order)
@@ -830,7 +924,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             ctx.pop("order_help", None)
             steps.append({"kind": "slot", "title": "已签收 · 澄清包裹问题类型",
                           "detail": "用 4 个选项区分没收到/签收没拿到/少件空包/破损错发"})
-            return done(ask="系统显示已签收。您是①还没收到 ②显示签收没拿到 ③少件/空包 ④破损/错发？",
+            return done(ask="您好～系统显示已签收，麻烦您看一下是①还没收到 ②显示签收没拿到 ③少件/空包 ④破损/错发？",
                         pending="issue_type", quick_replies=ISSUE_OPTIONS)
         # 待发货 / 运输中：直接答物流或发货时效，不额外追问
         return order_issue_branch("unreceived", order)
@@ -841,7 +935,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         trace.append("槽位 → 订单查询缺少订单号，先追问")
         steps.append({"kind": "slot", "title": "缺少槽位 · 订单号",
                       "detail": "物流/退款进度需要订单号，先追问一次"})
-        return done(ask="请提供订单号（例如 DY20261206001），我帮您查物流和售后进度。",
+        return done(ask="麻烦您提供一下订单号（例如 DY20261206001），我帮您查物流和售后进度。",
                     pending="order_no", quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
 
     # ⑦ 售后规则
@@ -853,11 +947,17 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
     if result == "__HANDOFF__":
         return handoff("售后已超期，需人工核实", rule["id"])
     if result:
-        if ctx.get("product_type") != "custom" and ctx.get("days_since_sign") is not None \
-                and ctx["days_since_sign"] <= 7:
-            cards.append({"type": "aftersale", "title": "7 天无理由退货", "action": "申请退货",
-                          "note": "机器人只发起卡片，不直接退款"})
-        return done(answer=result, rule=rule["id"], quick_replies=["申请退货", "退货运费谁承担", "转人工"])
+        exchange = False
+        if ctx.get("product_type") != "custom" and ctx.get("days_since_sign") is not None                 and ctx["days_since_sign"] <= 7:
+            exchange = ctx.pop("_exchange_request", False)
+            if exchange:
+                cards.append({"type": "aftersale", "title": "7 天无理由换货", "action": "申请换货",
+                              "note": "机器人只发起卡片，不直接退款"})
+            else:
+                cards.append({"type": "aftersale", "title": "7 天无理由退货", "action": "申请退货",
+                              "note": "机器人只发起卡片，不直接退款"})
+        return done(answer=result, rule=rule["id"],
+                    quick_replies=[("申请换货" if exchange else "申请退货"), "退货运费谁承担", "转人工"])
 
     # ⑧ 订单查询：已拿到订单号
     if order and (is_order_query(text) or resumed_order):
@@ -870,7 +970,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         product = PRODUCT_BY_SKU.get(ctx.get("sku"))
         name = product["name"] if product else "这款"
         return done(
-            answer=f"没关系～{name}我先帮您记着。您更在意价格还是使用场景？我给您留一个更合适的选择。",
+            answer=f"没关系～{name}我先帮您记着。您更在意价格还是使用场景？我给您留一个更合适的选择～现在下单还可享店铺限时优惠哦，我帮您算一下怎么买更划算。",
             rule=rule["id"], quick_replies=["给我推荐", "有优惠吗", "转人工"],
         )
 
@@ -884,6 +984,8 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
                 hits.append(faq)
         if len(hits) >= 2:
             answers = [pick_answer(f, text) for f in hits]
+            if len(answers) > 1:
+                answers = [answers[0]] + [strip_tone(a) for a in answers[1:]]
             trace.append("多意图 → " + " + ".join(f"{f['id']}「{f['standard']}」" for f in hits))
             steps.append({"kind": "intent", "title": "识别到多意图",
                           "detail": "先答主问题，再答第二个：" + "、".join(f["standard"] for f in hits)})
@@ -898,7 +1000,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             trace.append(f"知识 → {faq['id']} 已过期（valid_to={faq['valid_to']}）")
             steps.append({"kind": "knowledge", "title": f"{faq['id']} · 已过期",
                           "detail": f"valid_to={faq['valid_to']}，改口说活动已结束"})
-            return done(answer=f"该活动已于 {faq['valid_to'][:10]} 结束，当前活动请以商品页为准。",
+            return done(answer=f"该活动已于 {faq['valid_to'][:10]} 结束，我帮您看看现在还有哪些优惠～",
                         rule=rule["id"], intent={"id": faq["id"], "name": faq["standard"]},
                         quick_replies=["现在有什么活动", "能便宜点吗"])
         answer = pick_answer(faq, text)
@@ -912,7 +1014,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
 
     # ⑪ 商品属性
     if value := match_attr(text, ctx, trace, steps):
-        return done(answer=f"这款的参数是：{value}。", rule=rule["id"],
+        return done(answer=f"您好～这款的参数是：{value}。需要的话，我也可以帮您看看怎么搭配更合适～", rule=rule["id"],
                     quick_replies=["还有其他颜色吗", "什么时候发货", "转人工"])
 
     # ⑫ 寒暄 / 道谢：礼貌收尾，不占用人工
@@ -925,7 +1027,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
 
     # ⑬ 兜底
     trace.append("兜底 → 未识别，转人工")
-    return handoff("未能识别意图", rule["id"])
+    return handoff("我帮您转接专员进一步确认", rule["id"])
 
 
 # ============================================================================

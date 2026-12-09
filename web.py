@@ -21,10 +21,18 @@ from urllib.parse import parse_qs, urlparse
 
 import store
 from bot import (AFTER_SALES, FAQ, ORDERS, POLICY, PRODUCTS, Session,
-                 evaluate, make_engine)
+                 evaluate, make_engine, polite_faq)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(BASE, "web")
+
+FAQ_VIEW = []
+for _f in FAQ:
+    _item = dict(_f)
+    _item["answer"] = polite_faq(_f.get("answer", ""), _f.get("category"))
+    if _f.get("answers"):
+        _item["answers"] = [polite_faq(a, _f.get("category")) for a in _f["answers"]]
+    FAQ_VIEW.append(_item)
 
 if sys.platform == "win32":
     try:
@@ -149,7 +157,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204, b"", "image/x-icon")
         elif path == "/api/knowledge":
             self._json({
-                "faq": FAQ,
+                "faq": FAQ_VIEW,
                 "products": PRODUCTS,
                 "policy": POLICY,
                 "orders": ORDERS,
