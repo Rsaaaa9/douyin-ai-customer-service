@@ -525,6 +525,12 @@ BUNDLE_HINTS = {
     "P3": "搭配一条定制刻字项链",
 }
 DEFAULT_BUNDLE = "同店的儿童保温杯、纯棉 T 恤或定制项链"
+RELATED_SKU = {"P1": "P3", "P2": "P3", "P3": "P2"}
+RELATED_WHY = {
+    "P1": "给家里大人带一件，出门一套更省心",
+    "P2": "搭配一件纯棉 T 恤，送礼更有整体感",
+    "P3": "搭配一条定制项链，一套更有记忆点",
+}
 
 
 def bundle_hint(ctx: dict) -> str:
@@ -619,11 +625,12 @@ def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
 
     if scene == "presale" and answer:
         lead = "" if answer.startswith(("您好", "很抱歉", "不好意思")) else "您好～"
-        res["answer"] = (
-            f"{lead}{answer} "
-            "您更在意价格、颜值还是实用性？我帮您挑一个更合适的～ "
-            f"{bundle_hint(ctx)}，{offer_line(ctx)}"
-        )
+        extra = ""
+        if "您更在意价格" not in answer:
+            extra += " 您更在意价格、颜值还是实用性？我帮您挑一个更合适的～"
+        if "现在下单可享" not in answer:
+            extra += f" {bundle_hint(ctx)}，{offer_line(ctx)}"
+        res["answer"] = f"{lead}{answer}{extra}"
         res["quick_replies"] = ["看看搭配", "有什么优惠", "转人工"]
     elif scene == "aftersale":
         if answer:
@@ -973,6 +980,27 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             answer=f"没关系～{name}我先帮您记着。您更在意价格还是使用场景？我给您留一个更合适的选择～现在下单还可享店铺限时优惠哦，我帮您算一下怎么买更划算。",
             rule=rule["id"], quick_replies=["给我推荐", "有优惠吗", "转人工"],
         )
+
+    # ⑧.5 搭配推荐 / 优惠咨询：让 quick reply 真的能接住
+    if any(w in text for w in ("看看搭配", "怎么搭配", "给我推荐")):
+        current = PRODUCT_BY_SKU.get(ctx.get("sku"))
+        related = PRODUCT_BY_SKU.get(RELATED_SKU.get(ctx.get("sku")))
+        if related:
+            lead = f"您好～我帮您看了一下，{current['name'] if current else '这款'}可以这样搭："
+            why = RELATED_WHY.get(ctx.get("sku"), "一起买更划算")
+            answer = (f"{lead}{related['name']}（{related['tagline']}，¥{related['price']}），"
+                      f"{why}。{offer_line(ctx)} 需要的话，我帮您一起加进订单～")
+            cards.append({"type": "product", "product": related})
+        else:
+            answer = (f"您好～同店有儿童保温杯、纯棉 T 恤和定制刻字项链，"
+                      f"我可以按您的使用场景帮您挑。{offer_line(ctx)}")
+        return done(answer=answer, rule=rule["id"],
+                    quick_replies=["有什么优惠", "转人工"])
+
+    if any(w in text for w in ("有什么优惠", "优惠活动", "现在有活动吗")):
+        return done(answer=f"您好～{offer_line(ctx)} 您想看的商品我也可以帮您一起算，"
+                           "看看哪套更适合您～",
+                    rule=rule["id"], quick_replies=["看看搭配", "转人工"])
 
     # ⑨ 多意图：先答主问题，再答第二个
     parts = [p.strip(" ？?。") for p in re.split(r"[，,。；;]|顺便|另外|还有|再问", text) if p.strip()]
