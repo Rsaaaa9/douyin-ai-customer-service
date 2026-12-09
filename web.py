@@ -16,6 +16,8 @@ import mimetypes
 import os
 import sys
 import threading
+import time
+from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -104,6 +106,9 @@ class Handler(BaseHTTPRequestHandler):
     io_lock = threading.RLock()
     eval_lock = threading.RLock()
     engine = make_engine("local")
+    rate_lock = threading.RLock()
+    rate_hits: dict[str, deque] = defaultdict(deque)
+    chat_rate_limit = int(os.environ.get("CHAT_RATE_LIMIT", "0") or 0)
 
     def log_message(self, *args):
         pass
@@ -192,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif path == "/api/report":
             data = store.stats()
-            data["engine"] = "local"
+            data["engine"] = getattr(self.engine, "name", "local")
             self._json(data)
         elif path == "/api/eval":
             data = store.latest_eval()
@@ -216,9 +221,23 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/chat":
+            if self.chat_rate_limit > 0:
+                ip = self.client_address[0]
+                now = time.monotonic()
+                with self.rate_lock:
+                    hits = self.rate_hits[ip]
+                    while hits and now - hits[0] > 60:
+                        hits.popleft()
+                    if len(hits) >= self.chat_rate_limit:
+                        self._json({"error": "请求太频繁，请稍后再试"}, 429)
+                        return
+                    hits.append(now)
             text = (payload.get("text") or "").strip()
             if not text:
                 self._json({"error": "text 不能为空"}, 400)
+                return
+            if len(text) > 1000:
+                self._json({"error": "问题太长，请控制在 1000 字以内"}, 400)
                 return
             sid = payload.get("session_id") or "default"
             with self.lock:
@@ -263,7 +282,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(exc)}, 400)
         elif parsed.path == "/api/eval":
             with self.eval_lock:
-                summary = evaluate(self.engine, persist=True)
+                # 公网 LLM 模式不拿 1200 条去消耗 API；评估始终跑本地引擎
+                summary = evaluate(make_engine("local"), persist=True)
             data = store.latest_eval()
             data["engine"] = "local"
             data["duration_ms"] = summary.get("duration_ms")
@@ -279,11 +299,17 @@ class Server(ThreadingHTTPServer):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))
+    ap.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    ap.add_argument("--engine", choices=["local", "llm"], default=os.environ.get("ENGINE", "local"))
     args = ap.parse_args()
+    if args.engine == "llm" and not os.environ.get("LLM_API_KEY"):
+        print("提示：ENGINE=llm 但未设置 LLM_API_KEY，已降级到本地规则引擎。")
+        Handler.engine = make_engine("local")
+    else:
+        Handler.engine = make_engine(args.engine)
     server = Server((args.host, args.port), Handler)
-    print(f"青禾智服 · 本地服务已启动")
+    print(f"青禾智服 · 服务已启动（engine={args.engine}）")
     print(f"  打开：http://{args.host}:{args.port}")
     print(f"  接口：/api/knowledge · /api/chat · /api/logs · /api/eval · /api/report")
     print(f"  关闭本窗口 = 停止服务")

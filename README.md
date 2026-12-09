@@ -66,6 +66,18 @@
 
 ---
 
+## 公网部署（让别人也能打开）
+
+先说清楚：**网页版默认是本地规则引擎，不是大模型**。分流、FAQ、售后规则、槽位、转人工、场景口吻都是规则/模板；`--engine llm` 是可选的大模型模式，需要 `LLM_API_KEY`，没有 Key 会自动降级到本地引擎。
+
+青禾有 Python API，不能只靠 GitHub Pages。让别人打开需要一台能跑 Python 的服务器：
+
+- **Render（推荐，免费层够演示）**：连接仓库，自动读取 `render.yaml`，得到 `https://<name>.onrender.com`；默认 `ENGINE=local`，不产生模型费用。
+- **Railway / Fly.io / VPS**：仓库已带 `Procfile` 和 `Dockerfile`。
+- **真实模型**：在托管平台设置 `ENGINE=llm`、`LLM_API_KEY`（DeepSeek/OpenAI 兼容），并保留 `CHAT_RATE_LIMIT=30`；不要把 Key 写进仓库。
+
+完整步骤、费用/限流/持久化注意事项见 [DEPLOY.md](DEPLOY.md)。
+
 ## 怎么运行
 
 ### Windows（最省事）
@@ -83,8 +95,9 @@ python bot.py --eval
 ### 命令行
 
 ```bash
-python web.py                 # 网页版，默认 8765
+python web.py                 # 网页版，默认 8765，本地规则引擎
 python web.py --port 9000     # 换端口
+python web.py --engine llm    # 网页版启用大模型（需 LLM_API_KEY，无 Key 自动降级）
 python bot.py --eval          # 1200 条评估用例
 python bot.py --ask "我的快递到哪了"
 python bot.py --ask "我的东西呢"       # 包裹异常澄清

@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: qinghe-ai-customer-service
+    runtime: python
+    plan: free
+    buildCommand: "python -m py_compile bot.py store.py web.py"
+    startCommand: "python web.py --host 0.0.0.0 --port $PORT"
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: ENGINE
+        value: local
+      - key: CHAT_RATE_LIMIT
+        value: "30"
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: "https://api.deepseek.com/chat/completions"
+      - key: LLM_MODEL
+        value: "deepseek-chat"

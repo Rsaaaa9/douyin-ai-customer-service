@@ -1,0 +1,12 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+logs/labels.json
+launcher.log
+diagnose.txt
+screenshots
+.claude
+PROJECT_EXPERIENCE.md
+简历项目经历_*
+项目经历_*.docx
