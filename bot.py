@@ -863,7 +863,10 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             return done(answer="好的～您可以在「我的订单」页查看物流和售后入口，也可以随时回来找我。",
                         quick_replies=["查物流", "我要退货", "转人工"])
         issue = parse_issue_type(text)
-        if not issue and any(w in text for w in ("退货", "换货")):
+        other_intent = bool(engine.classify(text)) or is_order_query(text) or any(
+            w in text for w in ("退货", "换货", "发货", "退款", "物流", "订单", "优惠", "发票", "投诉")
+        )
+        if not issue and other_intent:
             # 用户想办别的事，不再卡在包裹澄清里
             clear_issue()
             pending = None
@@ -893,16 +896,26 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
                         quick_replies=["申请退货", "退款多久到账", "转人工"])
         days = parse_days(text)
         if days is None:
-            trace.append("槽位 → 仍在等签收天数")
-            steps.append({"kind": "slot", "title": "仍在等签收天数",
-                          "detail": "没有读出天数，再追问一次"})
-            return done(ask="请问您签收几天了？（例如：3 天）", pending="days",
-                        quick_replies=["3 天", "7 天", "10 天", "不知道"])
-        ctx["days_since_sign"] = days
-        resumed_aftersale = True
-        trace.append(f"槽位 → 补充签收天数 = {days}，恢复原意图（退货）")
-        steps.append({"kind": "slot", "title": "槽位已补齐 · 签收天数",
-                      "detail": f"{days} 天，继续执行退货规则"})
+            other_intent = bool(engine.classify(text)) or is_order_query(text) or any(
+                w in text for w in ("发货", "退款", "物流", "订单", "优惠", "发票", "投诉", "换货")
+            )
+            if other_intent:
+                trace.append("槽位 → 用户转而问其他问题，先结束签收天数追问")
+                steps.append({"kind": "slot", "title": "先结束签收天数追问",
+                              "detail": "用户问了其他问题，不卡在旧槽位里"})
+                pending = None
+            else:
+                trace.append("槽位 → 仍在等签收天数")
+                steps.append({"kind": "slot", "title": "仍在等签收天数",
+                              "detail": "没有读出天数，再追问一次"})
+                return done(ask="请问您签收几天了？（例如：3 天）", pending="days",
+                            quick_replies=["3 天", "7 天", "10 天", "不知道"])
+        if days is not None:
+            ctx["days_since_sign"] = days
+            resumed_aftersale = True
+            trace.append(f"槽位 → 补充签收天数 = {days}，恢复原意图（退货）")
+            steps.append({"kind": "slot", "title": "槽位已补齐 · 签收天数",
+                          "detail": f"{days} 天，继续执行退货规则"})
 
     if pending == "order_no":
         if is_cancel(text):
@@ -913,27 +926,39 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             return done(answer=SELF_SERVICE, quick_replies=["查物流", "查退款", "我要退货"])
         order = find_order(parse_order_no(text))
         if order is None:
-            attempts = int(ctx.get("order_attempts", 0)) + 1
-            ctx["order_attempts"] = attempts
-            if attempts >= 2:
-                trace.append("槽位 → 连续两次未识别订单号，结束追问")
-                steps.append({"kind": "slot", "title": "订单号未识别",
-                              "detail": "连续两次没查到，给自助指引，避免死循环"})
+            other_intent = bool(engine.classify(text)) or any(
+                w in text for w in ("发货", "退款", "物流", "订单", "优惠", "发票", "投诉", "退货", "换货")
+            )
+            if other_intent:
+                ctx.pop("order_attempts", None)
                 clear_issue()
-                return done(answer="不好意思，没有查到该订单，麻烦您核对一下订单号，或在「我的订单」页直接查看物流与售后进度。",
-                            quick_replies=["我要退货", "什么时候发货"])
-            trace.append("槽位 → 订单号未识别，再给一次机会")
-            steps.append({"kind": "slot", "title": "订单号未识别",
-                          "detail": f"第 {attempts} 次没查到，请用户核对"})
-            return done(ask="不好意思，没有查到对应订单，麻烦您核对一下订单号（例如 DY20261206001）。",
-                        pending="order_no",
-                        quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
-        hydrate_order(ctx, order)
-        ctx["_order_loaded"] = order["order_no"]
-        resumed_order = True
-        trace.append(f"槽位 → 订单号 {order['order_no']} 已补齐，带入订单上下文")
-        steps.append({"kind": "slot", "title": "槽位已补齐 · 订单号",
-                      "detail": f"{order['order_no']} · {order['status']} · {order['item']}"})
+                pending = None
+                trace.append("槽位 → 用户转而问其他问题，先结束订单号追问")
+                steps.append({"kind": "slot", "title": "先结束订单号追问",
+                              "detail": "用户问了其他问题，不卡在旧槽位里"})
+            else:
+                attempts = int(ctx.get("order_attempts", 0)) + 1
+                ctx["order_attempts"] = attempts
+                if attempts >= 2:
+                    trace.append("槽位 → 连续两次未识别订单号，结束追问")
+                    steps.append({"kind": "slot", "title": "订单号未识别",
+                                  "detail": "连续两次没查到，给自助指引，避免死循环"})
+                    clear_issue()
+                    return done(answer="不好意思，没有查到该订单，麻烦您核对一下订单号，或在「我的订单」页直接查看物流与售后进度。",
+                                quick_replies=["我要退货", "什么时候发货"])
+                trace.append("槽位 → 订单号未识别，再给一次机会")
+                steps.append({"kind": "slot", "title": "订单号未识别",
+                              "detail": f"第 {attempts} 次没查到，请用户核对"})
+                return done(ask="不好意思，没有查到对应订单，麻烦您核对一下订单号（例如 DY20261206001）。",
+                            pending="order_no",
+                            quick_replies=["DY20261206001", "DY20261201008", "DY20261128003", "算了"])
+        if order is not None:
+            hydrate_order(ctx, order)
+            ctx["_order_loaded"] = order["order_no"]
+            resumed_order = True
+            trace.append(f"槽位 → 订单号 {order['order_no']} 已补齐，带入订单上下文")
+            steps.append({"kind": "slot", "title": "槽位已补齐 · 订单号",
+                          "detail": f"{order['order_no']} · {order['status']} · {order['item']}"})
 
     # ③ 带入订单上下文
     # - 对话里直接输入订单号：强制用订单数据（用户此刻的选择优先）
@@ -957,6 +982,25 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             ctx["_order_loaded"] = order["order_no"]
     if not ctx.get("order_no"):
         ctx.pop("_order_loaded", None)
+
+    # ③.5 上一条是搭配推荐时，接住「要 / 不要」这类短回复
+    offer = ctx.get("last_offer")
+    short_reply = re.fullmatch(
+        r"(不要|不用|不需要|不要了|不用了|不了|不加了|先不要|要|需要|可以|好呀|好的|加吧|一起)[。.!！?]*",
+        text.strip(),
+    )
+    if offer and short_reply:
+        ctx.pop("last_offer", None)
+        if short_reply.group(1) in ("要", "需要", "可以", "好呀", "好的", "加吧", "一起"):
+            product = PRODUCT_BY_SKU.get(offer.get("sku"))
+            if product:
+                cards.append({"type": "product", "product": product})
+            return done(answer=f"好呀～那我把{offer['name']}一起记上，结算时您确认一下就好～",
+                        rule="R5", quick_replies=["有什么优惠", "转人工"])
+        return done(answer="好的～那就不加啦，先按您需要的来。后面想搭配随时跟我说～",
+                    rule="R5", quick_replies=["看看搭配", "转人工"])
+    if ctx.get("last_offer") and not short_reply:
+        ctx.pop("last_offer", None)
 
     # ④ 分流
     action, rule = route(ctx, trace, steps)
@@ -1162,6 +1206,7 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
             if others:
                 answer += f"另外也可以看看{'、'.join(others)}。"
             answer += "需要的话，我帮您一起加进订单～"
+            ctx["last_offer"] = {"name": related["name"], "sku": related["sku"]}
             cards.append({"type": "product", "product": related})
         else:
             answer = (f"您好～同店有儿童保温杯、纯棉 T 恤和定制刻字项链，"
