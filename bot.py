@@ -48,7 +48,7 @@ AFTER_SALES = load("after_sales.json")
 PRODUCT_BY_SKU = {p["sku"]: p for p in PRODUCTS}
 ORDER_BY_NO = {o["order_no"].upper(): o for o in ORDERS}
 HANDOFF_KEYWORDS = POLICY.get("handoff_keywords", [])
-CATEGORY_ORDER = ["正常", "边界", "对抗", "多轮", "知识", "长难句"]
+CATEGORY_ORDER = ["正常", "边界", "对抗", "多轮", "知识", "长难句", "长尾"]
 
 # 客服口吻：同一套事实，用更像真人的方式开头；KB 展示与聊天共用这一层
 FAQ_TONE = {

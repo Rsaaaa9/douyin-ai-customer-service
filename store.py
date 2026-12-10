@@ -236,7 +236,7 @@ def latest_eval() -> dict:
         b["total"] += 1
         b["passed"] += int(r["passed"])
     cat_rows = []
-    for key in ["正常", "边界", "对抗", "多轮", "知识", "长难句"] + sorted(k for k in cats if k not in ["正常", "边界", "对抗", "多轮", "知识", "长难句"]):
+    for key in ["正常", "边界", "对抗", "多轮", "知识", "长难句", "长尾"] + sorted(k for k in cats if k not in ["正常", "边界", "对抗", "多轮", "知识", "长难句", "长尾"]):
         if key in cats:
             b = cats[key]
             cat_rows.append({"key": key, "total": b["total"], "passed": b["passed"],

@@ -13,7 +13,7 @@ C:\Users\天才少年\Documents\deepseek-harness\default-workspace\douyin\bot
 ```
 
 ```bash
-python bot.py --eval                 # 1200 条评估用例（当前 1200/1200）
+python bot.py --eval                 # 1300 条评估用例（当前 1253/1300）
 python bot.py --ask "什么时候发货"     # 单问，打印思考过程
 python bot.py --chat                 # 交互
 python web.py                        # 网页 http://127.0.0.1:8765
@@ -38,7 +38,7 @@ bot/
 │   ├── products.json   7 个 SKU 属性（含配件）
 │   ├── orders.json     5 个演示订单
 │   ├── after_sales.json 售后流程节点
-│   ├── cases.json      1200 条评估用例（含 category）
+│   ├── cases.json      1300 条评估用例（含 category，含 100 条长尾留出集）
 │   └── demo_turns.json 91 条只读演示日志
 ├── logs/
 │   ├── turns.jsonl     真实对话 + 评估日志（append-only）
@@ -49,7 +49,7 @@ bot/
 
 ## 当前状态（已验证）
 
-- `bot.py --eval`：**1200/1200 通过**（local 引擎）；`--engine llm` 无 Key 时降级，仍 1200/1200。
+- `bot.py --eval`：**1253/1300 = 96.4%**（local 引擎，保留 47 条真实失败）；`--engine llm` 无 Key 时降级，不报错。
 - 五个页面均返回 200；`/#logs`、`/#eval`、`/#report`、`/#kb` 可直接深链。
 - 对话支持：订单号槽位、签收天数槽位、多意图、订单卡片、售后卡片、转人工上下文卡片、思考过程底页。
 - 日志页支持：路由/归因/待标注筛选、搜索、期望 vs 实际、人工标注。
@@ -59,7 +59,7 @@ bot/
 - 转人工后会清空订单派生状态（订单号/状态/金额/签收天数），避免下一轮无关话题继续命中 R1；寒暄与道谢礼貌收尾，不占用人工。
 - 包裹异常（WISMO）：已签收才用 4 选项澄清；少件/空包/破损/签收未收到只收证转人工；售后中/投诉直接转。
 - 场景风格层：售前/售后/投诉/催发货/闲聊五种语气；聊天页显示场景标签，多轮槽位会沿用上一轮场景。
-- 长难句：新增 200 条（C1001–C1200），专门压测 R1–R5 的优先级冲突；当前六类 1200/1200。
+- 长难句：新增 200 条（C1001–C1200），专门压测 R1–R5 的优先级冲突；当前七类 1300 条，1253/1300；长尾 53/100。
 
 ## 关键设计（改动前先理解）
 
@@ -87,7 +87,7 @@ bot/
 - `after_sales.json`：`flows[] = {id, name, trigger, tags[], nodes[{type, title, detail, yes?, no?, result?}]}`（含 AS4 包裹异常）
 - `products.json`：`{sku, name, type, price, attrs{}, highlights[], accent[], initial}`
 - `orders.json`：`{order_no, sku, item, amount, status, signed_days, logistics[], eta, refund}`
-- `cases.json`：`{id, category, text|turns[], ctx{}, expect:{route, contains?, contains_all?, ask?, rule?, scene?}}`（当前 1200 条）
+- `cases.json`：`{id, category, text|turns[], ctx{}, expect:{route, contains?, contains_all?, ask?, rule?, scene?}}`（当前 1300 条；长尾 100 条）
 
 ## 前端 API
 
@@ -108,7 +108,7 @@ bot/
 - 意图是字面二元组匹配，同义改写会漏；`--engine llm` 是可选增强，需要自备 Key。
 - 订单/物流/售后都是演示数据，没有真实渠道接入。
 - 满意度是按归因比例估算的演示口径。
-- 1200 条用例是自写的，不是线上 badcase。
+- 1300 条用例是自写的；100 条长尾是留出集，失败不修改预期凑通过。不是线上 badcase。
 - 网页版默认本地引擎，不依赖网络。
 
 ## 下一步（按优先级）
