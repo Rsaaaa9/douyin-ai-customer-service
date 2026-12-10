@@ -424,10 +424,16 @@ ORDER_QUERY_RE = re.compile(
 )
 
 
+ORDER_INTENT_RE = re.compile(
+    r"^(我的)?(订单|物流|快递|包裹|退款)(状态|进度|信息|详情)?[？?。！!]*$"
+    r"|^查(我的)?(订单|物流|快递|退款)$"
+)
+
+
 def is_order_query(text: str) -> bool:
     if any(w in text for w in ("账户", "退到哪个", "退到哪里")):
         return False
-    return bool(ORDER_QUERY_RE.search(text))
+    return bool(ORDER_QUERY_RE.search(text) or ORDER_INTENT_RE.search(text.strip()))
 
 
 def is_cancel(text: str) -> bool:
@@ -680,16 +686,8 @@ def apply_scene_style(res: dict, text: str, ctx: dict) -> dict:
             res["answer"] = "收到您的催发货，已经帮您记录加急～我帮您转专员跟进，今天 18:00 前给您一次明确回复。"
         res["quick_replies"] = ["看看搭配", "有什么优惠", "转人工"]
     elif scene == "smalltalk" and answer:
-        product = PRODUCT_BY_SKU.get(ctx.get("sku"))
-        name = product["name"] if product else "刚才看的商品"
-        if "不客气" in answer:
-            tail = f"我把{name}的要点再发您一份？" if product else "我把刚才那款的要点再发您一份？"
-            res["answer"] = f"{answer} 需要的话，{tail}"
-        elif "在的" in answer:
-            if product:
-                res["answer"] = f"{answer} 上次您看的是{name}，这次想继续看这款吗？"
-            else:
-                res["answer"] = f"{answer} 这次想继续看刚才那款，还是换个方向？"
+        # 寒暄/道谢保持中性，不主动假设用户在办什么业务
+        res["answer"] = answer
 
     if route == "human" and not res.get("answer"):
         res["answer"] = "非常抱歉，这个问题我帮您转接专员进一步确认，您不用重复描述，相关信息我会一起带过去～"
@@ -1296,8 +1294,8 @@ def _respond_core(text: str, ctx: dict | None = None, pending: str | None = None
         return done(answer="不客气～还有问题随时找我。", rule=rule["id"],
                     quick_replies=["查物流", "我要退货", "转人工"])
     if text.strip() in ("在吗", "在不在", "你好", "您好") or "在吗" in text:
-        return done(answer="在的～我是小禾，查物流、开发票、退换货都可以，您想了解什么？",
-                    rule=rule["id"], quick_replies=["什么时候发货", "我要退货", "转人工"])
+        return done(answer="在的～我是小禾，请问需要什么帮助？",
+                    rule=rule["id"], quick_replies=["什么时候发货", "我的订单", "转人工"])
 
     # ⑬ 兜底
     trace.append("兜底 → 未识别，转人工")
